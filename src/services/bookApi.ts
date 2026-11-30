@@ -848,12 +848,13 @@ interface UpcomingFeedPayload {
   items: UpcomingFeedItem[];
 }
 
-let cachedUpcomingFeedPromise: Promise<UpcomingFeedItem[]> | null = null;
+let cachedUpcomingFeedPayloadPromise: Promise<UpcomingFeedPayload | null> | null =
+  null;
 
-async function loadUpcomingComicsFeed(): Promise<UpcomingFeedItem[]> {
-  if (cachedUpcomingFeedPromise) return cachedUpcomingFeedPromise;
+async function loadUpcomingFeedPayload(): Promise<UpcomingFeedPayload | null> {
+  if (cachedUpcomingFeedPayloadPromise) return cachedUpcomingFeedPayloadPromise;
 
-  cachedUpcomingFeedPromise = (async () => {
+  cachedUpcomingFeedPayloadPromise = (async () => {
     try {
       const base =
         typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
@@ -862,19 +863,37 @@ async function loadUpcomingComicsFeed(): Promise<UpcomingFeedItem[]> {
       const prefix = base.endsWith('/') ? base : `${base}/`;
       const url = `${prefix}upcoming-comics.json`;
       const res = await fetch(url);
-      if (!res.ok) return [];
+      if (!res.ok) return null;
       const json = (await res.json()) as UpcomingFeedPayload;
-      return Array.isArray(json.items) ? json.items : [];
+      if (!Array.isArray(json.items)) return null;
+      return json;
     } catch {
-      return [];
+      return null;
     }
   })();
 
-  const items = await cachedUpcomingFeedPromise;
-  if (items.length === 0) {
-    cachedUpcomingFeedPromise = null;
+  const payload = await cachedUpcomingFeedPayloadPromise;
+  if (!payload || payload.items.length === 0) {
+    cachedUpcomingFeedPayloadPromise = null;
   }
-  return items;
+  return payload;
+}
+
+export async function getUpcomingFeedMeta(): Promise<{
+  generatedAt: string;
+  count: number;
+} | null> {
+  const payload = await loadUpcomingFeedPayload();
+  if (!payload) return null;
+  return {
+    generatedAt: payload.generated_at || '',
+    count: payload.count || payload.items.length,
+  };
+}
+
+async function loadUpcomingComicsFeed(): Promise<UpcomingFeedItem[]> {
+  const payload = await loadUpcomingFeedPayload();
+  return payload?.items || [];
 }
 
 /**

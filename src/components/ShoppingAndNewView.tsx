@@ -18,6 +18,7 @@ import {
 import {
   OpenBdVolumeMeta,
   fetchUpcomingReleasesForSeries,
+  getUpcomingFeedMeta,
 } from '../services/bookApi';
 import {
   downloadReleaseCalendarIcs,
@@ -34,7 +35,7 @@ import {
   getTodayIso,
 } from '../utils/mangaHelpers';
 
-const SESSION_CHECKED_IDS_KEY = 'mofushelf_release_checked_ids_v1';
+const SESSION_CHECKED_IDS_KEY = 'mofushelf_release_checked_state_v2';
 
 interface ShoppingAndNewViewProps {
   seriesList: Series[];
@@ -227,15 +228,25 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
         });
       }
 
-      // セッション内チェック済みIDを記録
+      // フィード更新日時ごとチェック済みIDを記録（新フィード配信時は自動再照会）
       try {
-        const prevIds = JSON.parse(
-          sessionStorage.getItem(SESSION_CHECKED_IDS_KEY) || '[]'
-        ) as string[];
+        const meta = await getUpcomingFeedMeta();
+        const feedVer = meta?.generatedAt || today;
+        const rawPrev = sessionStorage.getItem(SESSION_CHECKED_IDS_KEY);
+        const parsedPrev = rawPrev
+          ? (JSON.parse(rawPrev) as { version?: string; ids?: string[] })
+          : {};
+        const baseIds =
+          parsedPrev.version === feedVer && Array.isArray(parsedPrev.ids)
+            ? parsedPrev.ids
+            : [];
         const merged = Array.from(
-          new Set([...prevIds, ...targetSeries.map((s) => s.id)])
+          new Set([...baseIds, ...targetSeries.map((s) => s.id)])
         );
-        sessionStorage.setItem(SESSION_CHECKED_IDS_KEY, JSON.stringify(merged));
+        sessionStorage.setItem(
+          SESSION_CHECKED_IDS_KEY,
+          JSON.stringify({ version: feedVer, ids: merged })
+        );
       } catch {
         // ignore storage errors
       }
@@ -278,27 +289,41 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
     }
   };
 
-  // 「新刊・買物」タブ表示時：まだこのセッションで未照会の購読作品があれば自動チェック
+  // 「新刊・買物」タブ表示時：最新フィードに対して未照会の購読作品があれば自動チェック
   useEffect(() => {
     if (autoCheckRunningRef.current || readingSeriesList.length === 0) return;
+    let cancelled = false;
 
-    let checkedIds = new Set<string>();
-    try {
-      const raw = sessionStorage.getItem(SESSION_CHECKED_IDS_KEY);
-      if (raw) {
-        checkedIds = new Set(JSON.parse(raw) as string[]);
+    const runAuto = async () => {
+      const meta = await getUpcomingFeedMeta();
+      if (cancelled) return;
+      const feedVer = meta?.generatedAt || today;
+
+      let checkedIds = new Set<string>();
+      try {
+        const raw = sessionStorage.getItem(SESSION_CHECKED_IDS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { version?: string; ids?: string[] };
+          if (parsed.version === feedVer && Array.isArray(parsed.ids)) {
+            checkedIds = new Set(parsed.ids);
+          }
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
 
-    const unchecked = readingSeriesList.filter((s) => !checkedIds.has(s.id));
-    if (unchecked.length === 0) return;
+      const unchecked = readingSeriesList.filter((s) => !checkedIds.has(s.id));
+      if (unchecked.length === 0) return;
 
-    autoCheckRunningRef.current = true;
-    void executeReleaseCheck(unchecked, true).finally(() => {
+      autoCheckRunningRef.current = true;
+      await executeReleaseCheck(unchecked, true);
       autoCheckRunningRef.current = false;
-    });
+    };
+
+    void runAuto();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readingSeriesList.map((s) => s.id).join(',')]);
 
