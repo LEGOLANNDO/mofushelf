@@ -1,16 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
-  BellRing,
   CalendarHeart,
   CalendarPlus,
   Check,
+  Copy,
   ExternalLink,
   Loader2,
   RefreshCw,
   ShoppingBag,
-  Smartphone,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -19,17 +19,15 @@ import {
   searchSeriesByKeyword,
 } from '../services/bookApi';
 import {
-  PhoneNotificationStatus,
   downloadReleaseCalendarIcs,
   getPhoneNotificationStatus,
-  isIosBrowserWithoutHomeScreen,
-  requestPhoneNotificationPermission,
   sendDiscordNewReleaseWebhook,
   sendLocalPushNotification,
 } from '../services/notificationService';
 import { Book, Series } from '../types/manga';
 import { generatePastelCover } from '../utils/coverGenerator';
 import {
+  computeDaysUntil,
   formatCountdownLabel,
   getSeriesSummary,
   getTodayIso,
@@ -41,6 +39,8 @@ interface ShoppingAndNewViewProps {
   rakutenAppId: string;
   discordWebhookUrl: string;
   browserPushEnabled?: boolean;
+  releaseNotifyDaysAhead?: number;
+  onOpenSettings?: () => void;
   onMarkBookPurchased: (bookId: string) => void;
   onApplyDiscoveredVolumes: (
     seriesId: string,
@@ -56,6 +56,8 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
   rakutenAppId,
   discordWebhookUrl,
   browserPushEnabled = true,
+  releaseNotifyDaysAhead = 3,
+  onOpenSettings,
   onMarkBookPurchased,
   onApplyDiscoveredVolumes,
   onShowToast,
@@ -63,15 +65,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
   const [subTab, setSubTab] = useState<'upcoming' | 'shopping'>('upcoming');
   const [isCheckingApi, setIsCheckingApi] = useState(false);
   const [apiCheckLog, setApiCheckLog] = useState<string | null>(null);
-  const [phoneNotifStatus, setPhoneNotifStatus] = useState<PhoneNotificationStatus>(() =>
-    getPhoneNotificationStatus()
-  );
-  const needsIosHomeScreen = useMemo(() => isIosBrowserWithoutHomeScreen(), []);
   const today = getTodayIso();
-
-  useEffect(() => {
-    setPhoneNotifStatus(getPhoneNotificationStatus());
-  }, []);
 
   const seriesMap = useMemo(() => {
     const map = new Map<string, Series>();
@@ -79,7 +73,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
     return map;
   }, [seriesList]);
 
-  // 購読中シリーズのもうすぐ発売する新刊
+  // 購読中シリーズの発売予定新刊（本日以降すべて）
   const upcomingReleases = useMemo(() => {
     return books
       .filter((b) => {
@@ -110,11 +104,35 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
     return items.sort((a, b) => {
       if (a.isMissingGap !== b.isMissingGap) return a.isMissingGap ? -1 : 1;
       return (
-        a.series.title.localeCompare(b.series.title) ||
+        a.series.title.localeCompare(b.series.title, 'ja') ||
         a.book.volume_number - b.book.volume_number
       );
     });
   }, [seriesList, books]);
+
+  const handleCopyShoppingList = async () => {
+    if (shoppingItems.length === 0) return;
+    const grouped = new Map<string, number[]>();
+    shoppingItems.forEach(({ series, book }) => {
+      const list = grouped.get(series.title) || [];
+      list.push(book.volume_number);
+      grouped.set(series.title, list);
+    });
+
+    const lines = ['【買う漫画リスト】'];
+    grouped.forEach((vols, title) => {
+      const sorted = [...vols].sort((a, b) => a - b);
+      lines.push(`・${title}：${sorted.map((v) => `${v}巻`).join('、')}`);
+    });
+    const text = lines.join('\n');
+
+    try {
+      await navigator.clipboard.writeText(text);
+      onShowToast('買うリストをクリップボードにコピーしました！');
+    } catch {
+      onShowToast('コピーに失敗しました');
+    }
+  };
 
   const handleRunNewReleaseCheck = async () => {
     const readingSeries = seriesList.filter(
@@ -128,7 +146,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
 
     setIsCheckingApi(true);
     setApiCheckLog(
-      `通知ONの購読中 ${readingSeries.length}作品の新刊情報をリアルタイム照会中...`
+      `購読中 ${readingSeries.length}作品の最新刊を確認しています...`
     );
     try {
       let updatedCount = 0;
@@ -153,7 +171,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
       }
 
       if (updatedCount > 0) {
-        const msg = `${updatedCount}作品の新刊・未登録既刊を反映しました: ${updatedTitles.join('、')}`;
+        const msg = `${updatedCount}作品の新刊を反映しました：${updatedTitles.join('、')}`;
         setApiCheckLog(msg);
         onShowToast(`${updatedCount}作品の新刊を追加しました！`);
         if (browserPushEnabled && getPhoneNotificationStatus() === 'granted') {
@@ -164,47 +182,15 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
         }
       } else {
         setApiCheckLog(
-          `照会完了（対象 ${readingSeries.length}作品）：すべて最新の既刊数です。`
+          `確認完了（対象 ${readingSeries.length}作品）：すべて最新です。`
         );
         onShowToast('新刊チェック完了：最新の状態です');
-        if (
-          upcomingReleases.length > 0 &&
-          browserPushEnabled &&
-          getPhoneNotificationStatus() === 'granted'
-        ) {
-          await sendLocalPushNotification({
-            title: '📚 もうすぐ発売の新刊があります',
-            body: `${upcomingReleases
-              .slice(0, 2)
-              .map((b) => `${b.title} (${formatCountdownLabel(b.sales_date)})`)
-              .join('、')}`,
-          });
-        }
       }
     } catch {
-      setApiCheckLog('新刊情報の照会中に通信エラーが発生しました。');
+      setApiCheckLog('新刊の確認中に通信エラーが発生しました。');
     } finally {
       setIsCheckingApi(false);
     }
-  };
-
-  const handleEnableOrTestPhoneNotification = async () => {
-    if (phoneNotifStatus === 'granted') {
-      const res = await sendLocalPushNotification({
-        title: '📚 MofuShelf スマホ通知テスト',
-        body:
-          upcomingReleases.length > 0
-            ? `もうすぐ発売: ${upcomingReleases[0].title}（${upcomingReleases[0].sales_date}）`
-            : 'サイトからスマホへの直接通知は正常に動作しています！',
-      });
-      setPhoneNotifStatus(getPhoneNotificationStatus());
-      onShowToast(res.message);
-      return;
-    }
-
-    const res = await requestPhoneNotificationPermission();
-    setPhoneNotifStatus(res.status);
-    onShowToast(res.message);
   };
 
   const renderStoreLinks = (bookTitle: string) => {
@@ -215,7 +201,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
           href={`https://books.rakuten.co.jp/search?sitem=${encoded}`}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-mofu-pink/25 bg-mofu-bg px-2 py-1 text-[10px] font-extrabold text-mofu-pink-dark hover:bg-mofu-pink/10 transition"
+          className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-mofu-pink/25 bg-mofu-bg px-2.5 py-1 text-[10px] font-extrabold text-mofu-pink-dark hover:bg-mofu-pink/10 transition"
         >
           <span>楽天ブックス</span>
           <ExternalLink className="h-3 w-3 shrink-0" />
@@ -224,7 +210,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
           href={`https://www.amazon.co.jp/s?k=${encoded}&i=stripbooks`}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-mofu-mint/40 bg-mofu-bg px-2 py-1 text-[10px] font-extrabold text-mofu-text hover:bg-mofu-mint/15 transition"
+          className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-mofu-mint/40 bg-mofu-bg px-2.5 py-1 text-[10px] font-extrabold text-mofu-text hover:bg-mofu-mint/15 transition"
         >
           <span>Amazon</span>
           <ExternalLink className="h-3 w-3 shrink-0" />
@@ -233,8 +219,13 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
     );
   };
 
+  const notifyLabel =
+    releaseNotifyDaysAhead === 0
+      ? '発売当日のみ'
+      : `発売 ${releaseNotifyDaysAhead}日以内`;
+
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 max-w-2xl mx-auto">
       {/* サブタブ切り替え */}
       <div className="grid grid-cols-2 gap-2 rounded-2xl bg-mofu-sub p-1.5">
         <button
@@ -265,55 +256,36 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
 
       {subTab === 'upcoming' ? (
         <div className="space-y-2.5">
-          {/* スマホへの直接プッシュ通知＆iPhoneカレンダー通知カード */}
-          <div className="rounded-3xl bg-white p-3.5 shadow-mofu border border-mofu-pink/20 space-y-2.5">
+          {/* コンパクトなアクションバー（通知タイミング＋最新チェック＋カレンダー登録） */}
+          <div className="rounded-3xl bg-white p-3.5 shadow-mofu border border-mofu-pink/15 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Smartphone className="h-4 w-4 shrink-0 text-mofu-pink-dark" />
-                <span className="text-xs font-extrabold text-mofu-text truncate">
-                  スマホ直接通知（Discord不要）
-                </span>
-              </div>
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                  phoneNotifStatus === 'granted'
-                    ? 'bg-mofu-mint text-mofu-text'
-                    : phoneNotifStatus === 'denied'
-                      ? 'bg-mofu-pink/20 text-mofu-pink-dark'
-                      : 'bg-mofu-yellow text-mofu-text'
-                }`}
-              >
-                {phoneNotifStatus === 'granted'
-                  ? '通知 ON'
-                  : phoneNotifStatus === 'denied'
-                    ? '拒否設定中'
-                    : needsIosHomeScreen
-                      ? 'ホーム画面追加が必要'
-                      : '未設定'}
-              </span>
-            </div>
-
-            {needsIosHomeScreen && phoneNotifStatus !== 'granted' && (
-              <p className="rounded-xl bg-mofu-sub px-2.5 py-1.5 text-[10px] leading-relaxed text-mofu-muted">
-                iPhoneではSafariの「共有 → ホーム画面に追加」から開くとロック画面へ直接プッシュ通知が届きます。下の「カレンダー通知登録」なら今すぐ使えます。
-              </p>
-            )}
-
-            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={() => void handleEnableOrTestPhoneNotification()}
-                className="min-h-[40px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-mofu-pink px-3 py-1.5 text-[11px] font-extrabold text-white shadow-sm active:scale-95 transition"
+                onClick={onOpenSettings}
+                className="inline-flex items-center gap-1.5 rounded-full bg-mofu-sub px-3 py-1.5 text-[11px] font-extrabold text-mofu-text hover:bg-mofu-pink/15 transition"
               >
-                <BellRing className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {phoneNotifStatus === 'granted'
-                    ? '今すぐスマホに通知テスト'
-                    : 'スマホ通知をONにする'}
-                </span>
+                <Bell className="h-3.5 w-3.5 text-mofu-pink-dark" />
+                <span>通知タイミング：{notifyLabel}</span>
+                <SlidersHorizontal className="h-3 w-3 text-mofu-muted" />
               </button>
 
-              {upcomingReleases.length > 0 && (
+              <button
+                type="button"
+                disabled={isCheckingApi}
+                onClick={() => void handleRunNewReleaseCheck()}
+                className="min-h-[38px] shrink-0 inline-flex items-center gap-1 rounded-xl bg-mofu-pink px-3 py-1.5 text-[11px] font-extrabold text-white shadow-sm active:scale-95 transition disabled:opacity-60"
+              >
+                {isCheckingApi ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                <span>最新チェック</span>
+              </button>
+            </div>
+
+            {upcomingReleases.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -326,75 +298,67 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                     );
                     onShowToast(res.message);
                   }}
-                  className="min-h-[40px] inline-flex items-center justify-center gap-1 rounded-xl border border-mofu-mint/60 bg-mofu-mint/25 px-3 py-1.5 text-[11px] font-extrabold text-mofu-text active:scale-95 transition"
+                  className="min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-mofu-mint/30 px-3 py-1.5 text-[11px] font-extrabold text-mofu-text active:scale-95 transition"
                 >
                   <CalendarPlus className="h-3.5 w-3.5 shrink-0 text-mofu-mint-dark" />
-                  <span>カレンダー通知一括登録</span>
+                  <span>スマホのカレンダーへ一括登録</span>
                 </button>
-              )}
-            </div>
-          </div>
 
-          <div className="rounded-2xl bg-mofu-sub/80 p-3 text-xs text-mofu-muted space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="min-w-0">
-                「購読中」作品の新刊発売予定をチェックしています。
-              </span>
-              <button
-                type="button"
-                disabled={isCheckingApi}
-                onClick={() => void handleRunNewReleaseCheck()}
-                className="min-h-[38px] shrink-0 inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1.5 text-[11px] font-extrabold text-mofu-pink-dark shadow-sm active:scale-95 transition disabled:opacity-60"
-              >
-                {isCheckingApi ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
+                {discordWebhookUrl.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await sendDiscordNewReleaseWebhook({
+                        webhookUrl: discordWebhookUrl,
+                        upcomingBooks: upcomingReleases.map((b) => ({
+                          book: b,
+                          series: seriesMap.get(b.series_id),
+                        })),
+                      });
+                      onShowToast(res.message);
+                    }}
+                    className="min-h-[38px] shrink-0 inline-flex items-center justify-center gap-1 rounded-xl bg-[#5865F2] px-3 py-1.5 text-[11px] font-extrabold text-white active:scale-95 transition"
+                  >
+                    <Bell className="h-3.5 w-3.5" />
+                    <span>Discord送信</span>
+                  </button>
                 )}
-                <span>最新チェック</span>
-              </button>
-            </div>
+              </div>
+            )}
+
             {apiCheckLog && (
-              <p className="rounded-xl bg-white px-2.5 py-1.5 text-[11px] font-bold text-mofu-text">
+              <p className="rounded-xl bg-mofu-sub px-3 py-2 text-[11px] font-bold text-mofu-text">
                 {apiCheckLog}
               </p>
-            )}
-            {upcomingReleases.length > 0 && discordWebhookUrl.trim().length > 0 && (
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await sendDiscordNewReleaseWebhook({
-                    webhookUrl: discordWebhookUrl,
-                    upcomingBooks: upcomingReleases.map((b) => ({
-                      book: b,
-                      series: seriesMap.get(b.series_id),
-                    })),
-                  });
-                  onShowToast(res.message);
-                }}
-                className="min-h-[38px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#5865F2] px-3 py-1.5 text-[11px] font-extrabold text-white shadow-sm active:scale-95 transition"
-              >
-                <Bell className="h-3.5 w-3.5" />
-                <span>Discordにも新刊リストを送信（任意連携）</span>
-              </button>
             )}
           </div>
 
           {upcomingReleases.length === 0 ? (
-            <div className="rounded-3xl bg-mofu-sub p-6 text-center">
-              <Sparkles className="mx-auto mb-2 h-8 w-8 text-mofu-mint-dark" />
-              <p className="text-sm font-bold text-mofu-text">
+            <div className="rounded-3xl bg-mofu-sub p-7 text-center space-y-1.5">
+              <Sparkles className="mx-auto h-8 w-8 text-mofu-mint-dark" />
+              <p className="text-sm font-extrabold text-mofu-text">
                 予定されている新刊はありません
+              </p>
+              <p className="text-xs text-mofu-muted">
+                「購読中」に設定した作品の発売予定がここに自動で並びます。
               </p>
             </div>
           ) : (
             upcomingReleases.map((book) => {
               const series = seriesMap.get(book.series_id);
               const countdown = formatCountdownLabel(book.sales_date);
+              const daysUntil = computeDaysUntil(book.sales_date);
+              const isWithinNotifyWindow =
+                daysUntil >= 0 && daysUntil <= releaseNotifyDaysAhead;
+
               return (
                 <div
                   key={book.id}
-                  className="flex items-center gap-3 rounded-3xl bg-white p-3 shadow-mofu border border-mofu-pink/15"
+                  className={`flex items-center gap-3 rounded-3xl bg-white p-3.5 shadow-mofu border ${
+                    isWithinNotifyWindow
+                      ? 'border-mofu-pink/40 ring-1 ring-mofu-pink/20'
+                      : 'border-mofu-pink/15'
+                  }`}
                 >
                   <img
                     src={book.cover_url}
@@ -414,6 +378,11 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                       <span className="rounded-full bg-mofu-yellow px-2.5 py-0.5 text-[11px] font-extrabold text-mofu-text">
                         {countdown}
                       </span>
+                      {isWithinNotifyWindow && (
+                        <span className="rounded-full bg-mofu-pink/15 px-2 py-0.5 text-[10px] font-extrabold text-mofu-pink-dark">
+                          通知対象
+                        </span>
+                      )}
                       <span className="text-[11px] font-bold text-mofu-muted">
                         {book.sales_date}
                       </span>
@@ -428,10 +397,10 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onMarkBookPurchased(book.id)}
-                        className="min-h-[40px] inline-flex items-center gap-1 rounded-xl bg-mofu-pink px-3 py-1.5 text-xs font-extrabold text-white active:scale-95 transition"
+                        className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-mofu-pink px-3 py-1.5 text-xs font-extrabold text-white active:scale-95 transition"
                       >
                         <Check className="h-3.5 w-3.5" />
-                        フラゲ・購入済みにする
+                        <span>購入済みにする</span>
                       </button>
                       <button
                         type="button"
@@ -445,10 +414,10 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                           ]);
                           onShowToast(res.message);
                         }}
-                        className="min-h-[40px] inline-flex items-center gap-1 rounded-xl bg-mofu-mint/35 px-2.5 py-1.5 text-[11px] font-extrabold text-mofu-text active:scale-95 transition"
+                        className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-mofu-mint/35 px-2.5 py-1.5 text-[11px] font-extrabold text-mofu-text active:scale-95 transition"
                       >
                         <CalendarPlus className="h-3.5 w-3.5 text-mofu-mint-dark" />
-                        <span>発売日通知</span>
+                        <span>カレンダー追加</span>
                       </button>
                     </div>
                     {renderStoreLinks(book.title)}
@@ -460,17 +429,29 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
         </div>
       ) : (
         <div className="space-y-2.5">
-          <div className="rounded-2xl bg-mofu-sub/80 px-3.5 py-2.5 text-xs text-mofu-muted">
-            抜け巻（買い忘れ）と未所持の既刊を自動ピックアップしています。書店でのチェックリストにどうぞ！
+          <div className="flex items-center justify-between gap-2 rounded-2xl bg-mofu-sub/80 px-3.5 py-2.5 text-xs text-mofu-muted">
+            <span className="min-w-0 leading-snug">
+              抜け巻と未所持の既刊を自動でまとめています。
+            </span>
+            {shoppingItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleCopyShoppingList()}
+                className="min-h-[36px] shrink-0 inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1.5 text-[11px] font-extrabold text-mofu-text shadow-sm active:scale-95 transition"
+              >
+                <Copy className="h-3.5 w-3.5 text-mofu-pink-dark" />
+                <span>リストをコピー</span>
+              </button>
+            )}
           </div>
 
           {shoppingItems.length === 0 ? (
-            <div className="rounded-3xl bg-mofu-sub p-6 text-center">
-              <Sparkles className="mx-auto mb-2 h-8 w-8 text-mofu-mint-dark" />
+            <div className="rounded-3xl bg-mofu-sub p-7 text-center space-y-1.5">
+              <Sparkles className="mx-auto h-8 w-8 text-mofu-mint-dark" />
               <p className="text-sm font-extrabold text-mofu-text">
                 抜け巻・買い忘れはありません！
               </p>
-              <p className="mt-1 text-xs text-mofu-muted">
+              <p className="text-xs text-mofu-muted">
                 すべての購読中シリーズが最新刊まで揃っています。
               </p>
             </div>
@@ -478,7 +459,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
             shoppingItems.map(({ book, series, isMissingGap }) => (
               <div
                 key={book.id}
-                className={`flex items-center gap-3 rounded-3xl bg-white p-3 shadow-mofu border ${
+                className={`flex items-center gap-3 rounded-3xl bg-white p-3.5 shadow-mofu border ${
                   isMissingGap
                     ? 'border-mofu-yellow-dark/50 ring-1 ring-mofu-yellow'
                     : 'border-mofu-pink/15'
@@ -495,7 +476,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                       series.accent_color
                     );
                   }}
-                  className="h-20 w-14 shrink-0 rounded-xl object-cover"
+                  className="h-20 w-14 shrink-0 rounded-xl object-cover shadow-sm"
                 />
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -519,10 +500,10 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onMarkBookPurchased(book.id)}
-                    className="min-h-[44px] w-full sm:w-auto inline-flex items-center justify-center gap-1 rounded-2xl bg-mofu-mint px-3 py-2 text-xs font-extrabold text-mofu-text active:scale-95 transition"
+                    className="min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1 rounded-2xl bg-mofu-mint px-3.5 py-2 text-xs font-extrabold text-mofu-text active:scale-95 transition"
                   >
                     <Check className="h-4 w-4" />
-                    購入完了（本棚へ追加）
+                    <span>購入完了（本棚へ追加）</span>
                   </button>
                   {renderStoreLinks(book.title)}
                 </div>

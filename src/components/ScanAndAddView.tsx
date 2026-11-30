@@ -40,6 +40,7 @@ import {
 import { Book, CatalogSeries, Series } from '../types/manga';
 import { generatePastelCover } from '../utils/coverGenerator';
 import { validateIsbn13 } from '../utils/mangaHelpers';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 import { BarcodeScannerBox } from './BarcodeScannerBox';
 
 export type ScanSubTab = 'barcode' | 'ai_cover' | 'bulk_search';
@@ -84,7 +85,7 @@ interface ScanHistoryEntry {
 }
 
 export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
-  initialTab = 'barcode',
+  initialTab = 'bulk_search',
   seriesList,
   books,
   rakutenAppId,
@@ -106,6 +107,7 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
     sourceLabel?: string;
   } | null>(null);
   const [duplicateBook, setDuplicateBook] = useState<Book | null>(null);
+  useBodyScrollLock(Boolean(duplicateBook));
   const [scanHistory, setScanHistory] = useState<ScanHistoryEntry[]>([]);
 
   // 2. 表紙AI認識状態（ステップ3）
@@ -188,19 +190,23 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
         c.title.toLowerCase().includes(q) ||
         c.author.toLowerCase().includes(q)
     );
-    if (matched.length > 0) return matched;
+    const hasExactTitle = matched.some(
+      (c) => normalizeSeriesTitle(c.title) === normalizeSeriesTitle(catalogQuery)
+    );
+    const customFallback: CatalogSeries = {
+      id: `custom-${q}`,
+      title: catalogQuery.trim(),
+      author: '著者未設定',
+      publisher: 'コミック',
+      total_published: 15,
+      status: 'reading',
+      accent_color: '#FF8FA3',
+    };
+    if (matched.length > 0) {
+      return hasExactTitle ? matched : [...matched, customFallback];
+    }
     if (isFetchingSeries) return searchableCatalog;
-    return [
-      {
-        id: `custom-${q}`,
-        title: catalogQuery.trim(),
-        author: '新規タイトル作者',
-        publisher: 'パステルコミックス',
-        total_published: 15,
-        status: 'reading' as const,
-        accent_color: '#FF8FA3',
-      },
-    ];
+    return [customFallback];
   }, [catalogQuery, searchableCatalog, lastQueryResultIds, isFetchingSeries]);
 
   const handleSelectCatalog = (cat: CatalogSeries | FetchedCatalogSeries) => {
@@ -632,13 +638,13 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
   return (
     <>
     <div className="space-y-3">
-      {/* 3つの登録モード切り替えタブ */}
+      {/* 3つの登録モード切り替えタブ（一括登録をデフォルト先頭に配置） */}
       <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-mofu-sub p-1.5">
         {(
           [
+            { key: 'bulk_search', label: '一括登録', icon: Layers },
             { key: 'barcode', label: 'バーコード', icon: Barcode },
             { key: 'ai_cover', label: '表紙AI', icon: Camera },
-            { key: 'bulk_search', label: '一括登録', icon: Layers },
           ] as { key: ScanSubTab; label: string; icon: React.ElementType }[]
         ).map((tab) => {
           const Icon = tab.icon;
@@ -1150,10 +1156,10 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
           <div className="rounded-3xl bg-white p-3.5 shadow-mofu border border-mofu-pink/15 space-y-2.5">
             <div>
               <h2 className="text-sm font-extrabold text-mofu-text">
-                タイトル検索＆一括登録
+                タイトル検索＆まとめて登録
               </h2>
               <p className="text-[11px] text-mofu-muted">
-                iTunes・openBD（APIキー不要）や楽天ブックスAPIから全既刊を取得し、「3巻〜10巻まで」など開始・終了巻を自由に指定してまとめて登録できます。
+                作品名を検索して、「3巻〜10巻」など好きな範囲でまとめて本棚に登録できます。
               </p>
             </div>
 
@@ -1181,21 +1187,21 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
               <button
                 type="submit"
                 disabled={isFetchingSeries}
-                className="min-h-[44px] shrink-0 rounded-2xl bg-mofu-mint px-3 text-xs font-extrabold text-mofu-text active:scale-95 transition disabled:opacity-60"
+                className="min-h-[44px] shrink-0 rounded-2xl bg-mofu-mint px-3.5 text-xs font-extrabold text-mofu-text active:scale-95 transition disabled:opacity-60"
               >
                 {isFetchingSeries ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  '全巻検索'
+                  '検索'
                 )}
               </button>
             </form>
 
-            {/* openBD + マルチソース 実在シリーズ全巻取得ボタン (認証不要) */}
+            {/* 人気作品クイック選択 */}
             <div className="space-y-1">
               <p className="text-[10px] font-bold text-mofu-muted flex items-center gap-1">
                 <Globe className="h-3 w-3 text-mofu-mint-dark" />
-                実データ全巻取得（APIキー不要）:
+                人気作品からかんたん選択:
               </p>
               <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {OPENBD_REAL_SERIES_PRESETS.map((preset) => (
@@ -1204,7 +1210,7 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
                     type="button"
                     disabled={isFetchingSeries}
                     onClick={() => void handleLoadOpenBdPresetSeries(preset.key)}
-                    className="min-h-[38px] shrink-0 rounded-full border border-mofu-mint bg-mofu-mint/20 px-3 py-1 text-[11px] font-extrabold text-mofu-text hover:bg-mofu-mint/35 transition disabled:opacity-60"
+                    className="min-h-[36px] shrink-0 rounded-full border border-mofu-mint bg-mofu-mint/20 px-3 py-1 text-[11px] font-extrabold text-mofu-text hover:bg-mofu-mint/35 transition disabled:opacity-60"
                   >
                     + {preset.label}
                   </button>
@@ -1227,7 +1233,7 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
                     s.id === cat.id ||
                     normalizeSeriesTitle(s.title) === normalizeSeriesTitle(cat.title)
                 );
-                const isApi = 'source' in cat;
+                const isCustom = cat.id.startsWith('custom-');
                 return (
                   <button
                     key={cat.id}
@@ -1247,7 +1253,17 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
                     >
                       ({cat.total_published}巻)
                     </span>
-                    {isApi ? (
+                    {alreadyInShelf ? (
+                      <span
+                        className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
+                          selected
+                            ? 'bg-white text-mofu-pink-dark'
+                            : 'bg-mofu-mint/50 text-mofu-text'
+                        }`}
+                      >
+                        登録済
+                      </span>
+                    ) : isCustom ? (
                       <span
                         className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
                           selected
@@ -1255,17 +1271,7 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
                             : 'bg-mofu-yellow text-mofu-text'
                         }`}
                       >
-                        実API
-                      </span>
-                    ) : !alreadyInShelf ? (
-                      <span
-                        className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
-                          selected
-                            ? 'bg-white text-mofu-pink-dark'
-                            : 'bg-mofu-mint text-mofu-text'
-                        }`}
-                      >
-                        新登録
+                        手動追加
                       </span>
                     ) : null}
                   </button>
@@ -1518,7 +1524,7 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
       {/* 重複購入防止アラートモーダル */}
       {duplicateBook && (
         <div
-          className="fixed inset-0 z-50 !mt-0 flex items-center justify-center bg-mofu-text/55 backdrop-blur-md [-webkit-backdrop-filter:blur(12px)] p-4"
+          className="fixed inset-0 z-50 !mt-0 flex items-center justify-center bg-mofu-text/55 backdrop-blur-md [-webkit-backdrop-filter:blur(12px)] overscroll-none touch-none p-4"
           role="alertdialog"
           aria-modal="true"
         >

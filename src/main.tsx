@@ -5,11 +5,23 @@ import './index.css';
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register(`${import.meta.env.BASE_URL}sw.js`)
-      .catch(() => {
-        // Service Worker未対応または開発制限環境ではサイレントに継続
+    if (import.meta.env.PROD) {
+      navigator.serviceWorker
+        .register(`${import.meta.env.BASE_URL}sw.js`)
+        .catch(() => {
+          // Service Worker未対応環境ではサイレントに継続
+        });
+    } else {
+      // 開発モードでは古いService Workerキャッシュが干渉しないよう解除
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        regs.forEach((reg) => void reg.unregister());
       });
+      if ('caches' in window) {
+        caches.keys().then((keys) => {
+          keys.forEach((key) => void caches.delete(key));
+        });
+      }
+    }
   });
 }
 

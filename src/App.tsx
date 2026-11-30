@@ -4,9 +4,8 @@ import {
   BookOpen,
   CalendarHeart,
   Lock,
-  ScanBarcode,
+  Plus,
   Settings,
-  Smartphone,
   Sparkles,
 } from 'lucide-react';
 import { BookshelfView } from './components/BookshelfView';
@@ -29,7 +28,6 @@ import {
   MangaMediaType,
   Series,
   SeriesStatus,
-  ViewportPreview,
 } from './types/manga';
 import { generatePastelCover } from './utils/coverGenerator';
 import { getSeriesSummary, getTodayIso } from './utils/mangaHelpers';
@@ -68,6 +66,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   rakutenAppId: '',
   discordWebhookUrl: '',
   browserPushEnabled: true,
+  releaseNotifyDaysAhead: 3,
   supabaseUrl: '',
   supabaseAnonKey: '',
   passcodeEnabled: false,
@@ -114,7 +113,7 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('bookshelf');
   const [dropletAnimKey, setDropletAnimKey] = useState(0);
-  const [scanInitialTab, setScanInitialTab] = useState<ScanSubTab>('barcode');
+  const [scanInitialTab, setScanInitialTab] = useState<ScanSubTab>('bulk_search');
 
   const switchTab = (tab: ActiveTab, scanSub?: ScanSubTab) => {
     if (scanSub) {
@@ -125,7 +124,6 @@ export function App() {
       setActiveTab(tab);
     }
   };
-  const [viewportPreview, setViewportPreview] = useState<ViewportPreview>('auto');
   const [confettiKey, setConfettiKey] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isLocked, setIsLocked] = useState<boolean>(() => settings.passcodeEnabled);
@@ -393,6 +391,66 @@ export function App() {
     }
   };
 
+  const handleAddNextVolume = (seriesId: string) => {
+    const target = seriesList.find((s) => s.id === seriesId);
+    if (!target) return;
+    const summary = getSeriesSummary(target, books);
+    const nextVol = Math.max(summary.totalPublished, target.total_published) + 1;
+    const seedNum = Math.abs(
+      seriesId.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0)
+    );
+    const cleanTitle =
+      parseMangaTitleAndVolume(target.title).seriesTitle || target.title;
+
+    setSeriesList((prev) =>
+      prev.map((s) =>
+        s.id === seriesId
+          ? { ...s, total_published: Math.max(s.total_published, nextVol) }
+          : s
+      )
+    );
+
+    setBooks((prev) => {
+      const exists = prev.find(
+        (b) => b.series_id === seriesId && b.volume_number === nextVol
+      );
+      if (exists) {
+        return prev.map((b) =>
+          b.id === exists.id
+            ? {
+                ...b,
+                is_owned: true,
+                registered_at: b.registered_at || new Date().toISOString(),
+              }
+            : b
+        );
+      }
+      const newBook: Book = {
+        id: `${seriesId}-vol-${nextVol}`,
+        series_id: seriesId,
+        isbn: buildIsbn(seedNum % 9000, nextVol),
+        title: `${cleanTitle} ${nextVol}巻`,
+        volume_number: nextVol,
+        cover_url: generatePastelCover(
+          cleanTitle,
+          nextVol,
+          target.author,
+          target.accent_color
+        ),
+        sales_date: new Date().toISOString().slice(0, 10),
+        is_owned: true,
+        is_special_edition: false,
+        tags: [],
+        memo: '',
+        registered_at: new Date().toISOString(),
+      };
+      return [...prev, newBook];
+    });
+
+    triggerConfetti();
+    showToast(`『${target.title}』${nextVol}巻を追加して所持済みにしました！`);
+  };
+
   const handleBulkOwnedUpTo = (
     seriesId: string,
     upToVolume: number,
@@ -552,9 +610,13 @@ export function App() {
     dailyPushCheckedRef.current = true;
 
     const runDailyCheckAndNotify = async () => {
-      const in3DaysDate = new Date();
-      in3DaysDate.setDate(in3DaysDate.getDate() + 3);
-      const in3DaysIso = in3DaysDate.toISOString().slice(0, 10);
+      const notifyDays =
+        typeof settings.releaseNotifyDaysAhead === 'number'
+          ? Math.max(0, settings.releaseNotifyDaysAhead)
+          : 3;
+      const windowEndDate = new Date();
+      windowEndDate.setDate(windowEndDate.getDate() + notifyDays);
+      const windowEndIso = windowEndDate.toISOString().slice(0, 10);
 
       const readingSeriesIds = new Set(readingNotifySeries.map((s) => s.id));
       const soonUpcoming = books.filter(
@@ -562,7 +624,7 @@ export function App() {
           readingSeriesIds.has(b.series_id) &&
           !b.is_owned &&
           b.sales_date >= todayIso &&
-          b.sales_date <= in3DaysIso
+          b.sales_date <= windowEndIso
       );
 
       const discovered: string[] = [];
@@ -1077,13 +1139,10 @@ export function App() {
     showToast('本棚データをすべて削除して初期状態（0冊）に戻しました');
   };
 
-  const isCompactPreview = viewportPreview !== 'auto';
-  const frameWidthClass =
-    viewportPreview === '320'
-      ? 'w-[320px] max-w-full'
-      : viewportPreview === '375'
-        ? 'w-[375px] max-w-full'
-        : 'w-full max-w-5xl';
+  const releaseNotifyDaysAhead =
+    typeof settings.releaseNotifyDaysAhead === 'number'
+      ? Math.max(0, settings.releaseNotifyDaysAhead)
+      : 3;
 
   if (isLocked) {
     return (
@@ -1122,53 +1181,18 @@ export function App() {
   }
 
   return (
-    <div className="min-h-[100dvh] bg-[#F7EFE5]/60 sm:py-3 flex flex-col items-center">
-      {/* PC向け iPhone拡大表示（320px / 375px）シミュレータ切り替えバー */}
-      <div className="hidden sm:flex items-center gap-2 mb-2.5 rounded-full bg-white/95 px-3 py-1.5 shadow-sm border border-mofu-pink/20 text-xs">
-        <Smartphone className="h-3.5 w-3.5 text-mofu-pink-dark" />
-        <span className="font-bold text-mofu-muted">画面幅プレビュー:</span>
-        {(
-          [
-            { key: 'auto', label: '全幅レスポンシブ' },
-            { key: '320', label: 'iPhone拡大 (320px)' },
-            { key: '375', label: 'iPhone標準 (375px)' },
-          ] as { key: ViewportPreview; label: string }[]
-        ).map((mode) => (
-          <button
-            key={mode.key}
-            type="button"
-            onClick={() => setViewportPreview(mode.key)}
-            className={`rounded-full px-2.5 py-1 text-[11px] font-extrabold transition ${
-              viewportPreview === mode.key
-                ? 'bg-mofu-pink text-white'
-                : 'text-mofu-text hover:bg-mofu-sub'
-            }`}
-          >
-            {mode.label}
-          </button>
-        ))}
-      </div>
-
+    <div className="min-h-[100dvh] bg-[#F7EFE5]/60 sm:py-4 flex flex-col items-center">
       {/* アプリシェル本体 */}
-      <div
-        className={`${frameWidthClass} flex flex-col bg-mofu-bg text-mofu-text ${
-          isCompactPreview
-            ? 'relative h-[690px] max-h-[88dvh] overflow-hidden transform-gpu rounded-[32px] border-[6px] border-[#4A3F35] shadow-mofu-lg'
-            : 'min-h-[100dvh] sm:min-h-[calc(100dvh-4rem)] overflow-x-clip sm:rounded-3xl sm:shadow-mofu-lg sm:border sm:border-mofu-pink/15'
-        }`}
-      >
-        <div
-          className={
-            isCompactPreview
-              ? 'flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col'
-              : 'flex-1 flex flex-col'
-          }
-        >
+      <div className="w-full max-w-5xl min-h-[100dvh] sm:min-h-[calc(100dvh-2rem)] flex flex-col bg-mofu-bg text-mofu-text overflow-x-clip sm:rounded-3xl sm:shadow-mofu-lg sm:border sm:border-mofu-pink/15">
         <ConfettiEffect triggerKey={confettiKey} />
 
         {/* 上部ヘッダー */}
-        <header className="sticky top-0 z-30 safe-top-header flex items-center justify-between gap-2 border-b border-mofu-sub bg-mofu-bg/95 px-3.5 pb-2.5 backdrop-blur-sm">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="sticky top-0 z-30 safe-top-header flex items-center justify-between gap-2 border-b border-mofu-sub/80 bg-mofu-bg/95 px-3.5 pb-2.5 backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => switchTab('bookshelf')}
+            className="flex items-center gap-2.5 min-w-0 text-left active:opacity-80 transition"
+          >
             <img
               src={`${import.meta.env.BASE_URL}icons/icon-192.svg`}
               alt="MofuShelf"
@@ -1182,15 +1206,15 @@ export function App() {
                 もふシェルフ・漫画管理
               </p>
             </div>
-          </div>
+          </button>
 
           <button
             type="button"
             onClick={() => switchTab('shopping')}
-            className="tap-target shrink-0 inline-flex items-center gap-1 rounded-2xl bg-mofu-sub px-2.5 py-1.5 text-[11px] font-extrabold text-mofu-text active:scale-95 transition"
+            className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-full bg-mofu-sub px-3 py-1.5 text-[11px] font-extrabold text-mofu-text hover:bg-mofu-pink/15 active:scale-95 transition"
           >
             <Bell className="h-3.5 w-3.5 text-mofu-pink-dark" />
-            <span>通知</span>
+            <span>新刊</span>
             {missingOrUpcomingCount > 0 && (
               <span className="rounded-full bg-mofu-pink px-1.5 py-0.5 text-[10px] leading-none text-white">
                 {missingOrUpcomingCount}
@@ -1199,30 +1223,32 @@ export function App() {
           </button>
         </header>
 
-        {/* トーストメッセージ */}
+        {/* フローティングトースト（レイアウトを押し下げない） */}
         {toastMessage && (
-          <div className="sticky top-14 z-30 mx-3 mt-2 flex items-center gap-1.5 rounded-2xl bg-[#4A3F35] px-3 py-2 text-xs font-bold text-white shadow-mofu animate-pop-bounce">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-mofu-yellow" />
-            <span className="truncate">{toastMessage}</span>
+          <div className="pointer-events-none fixed top-16 inset-x-0 z-[60] flex justify-center px-4">
+            <div className="flex max-w-md items-center gap-2 rounded-full bg-[#4A3F35]/95 px-4 py-2.5 text-xs font-bold text-white shadow-mofu-lg backdrop-blur-md animate-pop-bounce">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-mofu-yellow" />
+              <span className="line-clamp-2">{toastMessage}</span>
+            </div>
           </div>
         )}
 
         {/* メインコンテンツ */}
-        <main className="flex-1 px-3 pt-3 pb-28">
+        <main className="flex-1 px-3.5 pt-3.5 pb-28">
           {activeTab === 'bookshelf' && (
             <BookshelfView
               seriesList={seriesList}
               books={books}
-              isCompactPreview={isCompactPreview}
               onToggleBookOwned={handleToggleBookOwned}
               onBulkOwnedUpTo={handleBulkOwnedUpTo}
+              onAddNextVolume={handleAddNextVolume}
               onUpdateSeriesStatus={handleUpdateSeriesStatus}
               onToggleSeriesNotify={handleToggleSeriesNotify}
               onToggleSeriesPin={handleToggleSeriesPin}
               onUpdateBookMeta={handleUpdateBookMeta}
               onDeleteSeries={handleDeleteSeries}
               onNavigateToScan={(tab) => {
-                switchTab('scan', tab || 'barcode');
+                switchTab('scan', tab || 'bulk_search');
               }}
             />
           )}
@@ -1252,6 +1278,8 @@ export function App() {
               rakutenAppId={settings.rakutenAppId}
               discordWebhookUrl={settings.discordWebhookUrl}
               browserPushEnabled={settings.browserPushEnabled !== false}
+              releaseNotifyDaysAhead={releaseNotifyDaysAhead}
+              onOpenSettings={() => switchTab('settings')}
               onMarkBookPurchased={handleToggleBookOwned}
               onApplyDiscoveredVolumes={handleApplyDiscoveredVolumes}
               onShowToast={showToast}
@@ -1273,7 +1301,6 @@ export function App() {
             />
           )}
         </main>
-        </div>
 
         {/* 下部フローティング iOS 26 Liquid Glass ナビゲーションバー（流体スライド・常時固定表示） */}
         <nav
@@ -1314,7 +1341,7 @@ export function App() {
 
             <button
               type="button"
-              onClick={() => switchTab('scan', 'barcode')}
+              onClick={() => switchTab('scan', 'bulk_search')}
               className={`relative z-10 min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-full px-1 py-1 transition-colors duration-300 active:scale-95 ${
                 activeTab === 'scan'
                   ? 'text-mofu-pink-dark'
@@ -1328,10 +1355,10 @@ export function App() {
                     : 'bg-mofu-pink'
                 }`}
               >
-                <ScanBarcode className="h-3.5 w-3.5" />
+                <Plus className="h-4 w-4 stroke-[2.6]" />
               </span>
               <span className="text-[10px] font-extrabold leading-none">
-                スキャン
+                登録
               </span>
             </button>
 

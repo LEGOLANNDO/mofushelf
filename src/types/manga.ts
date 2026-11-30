@@ -62,6 +62,7 @@ export interface AppSettings {
   rakutenAppId: string;
   discordWebhookUrl: string;
   browserPushEnabled?: boolean;
+  releaseNotifyDaysAhead?: number;
   supabaseUrl?: string;
   supabaseAnonKey?: string;
   passcodeEnabled: boolean;
