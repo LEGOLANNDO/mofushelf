@@ -37,11 +37,11 @@ import {
   OpenBdVolumeMeta,
   areSeriesSameWork,
   detectMediaType,
+  fetchUpcomingReleasesForSeries,
   findMatchingExistingSeries,
   formatSeriesTitleWithMedia,
   normalizeSeriesTitle,
   parseMangaTitleAndVolume,
-  searchSeriesByKeyword,
   stripParallelTitle,
 } from './services/bookApi';
 import {
@@ -533,12 +533,12 @@ export function App() {
   ) => {
     const target = seriesList.find((s) => s.id === seriesId);
     if (!target) return;
+    const todayIso = getTodayIso();
     const cleanTitle =
       parseMangaTitleAndVolume(target.title).seriesTitle || target.title;
     const newTotal = Math.max(target.total_published, totalPublished);
-    const metaMap = new Map(
-      (volumesMeta || []).map((vm) => [vm.volumeNumber, vm])
-    );
+    const metaList = volumesMeta || [];
+    const metaMap = new Map(metaList.map((vm) => [vm.volumeNumber, vm]));
     const seedNum = Math.abs(
       seriesId.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0)
     );
@@ -552,12 +552,38 @@ export function App() {
     );
 
     setBooks((prev) => {
-      const existingVols = new Set(
-        prev.filter((b) => b.series_id === seriesId).map((b) => b.volume_number)
-      );
+      const existingByVol = new Map<number, Book>();
+      prev.forEach((b) => {
+        if (b.series_id === seriesId) {
+          existingByVol.set(b.volume_number, b);
+        }
+      });
+
+      // 既存の未所持巻についても、新しく取得できた発売日・ISBN・書影を最新へ更新
+      const updated = prev.map((b) => {
+        if (b.series_id !== seriesId) return b;
+        const apiMeta = metaMap.get(b.volume_number);
+        if (!apiMeta) return b;
+        const nextSalesDate =
+          apiMeta.salesDate &&
+          (!b.sales_date ||
+            apiMeta.salesDate >= todayIso ||
+            b.sales_date === '2020-01-01' ||
+            b.sales_date === '2026-09-01')
+            ? apiMeta.salesDate
+            : b.sales_date;
+        return {
+          ...b,
+          isbn: apiMeta.isbn || b.isbn,
+          cover_url: apiMeta.coverUrl || b.cover_url,
+          sales_date: nextSalesDate,
+        };
+      });
+
       const added: Book[] = [];
-      for (let v = 1; v <= newTotal; v += 1) {
-        if (existingVols.has(v)) continue;
+      const addVolIfMissing = (v: number) => {
+        if (existingByVol.has(v)) return;
+        existingByVol.set(v, {} as Book);
         const apiMeta = metaMap.get(v);
         added.push({
           id: `${seriesId}-vol-${v}`,
@@ -573,21 +599,85 @@ export function App() {
               target.author,
               target.accent_color
             ),
-          sales_date: apiMeta?.salesDate || new Date().toISOString().slice(0, 10),
+          sales_date: apiMeta?.salesDate || '2020-01-01',
           is_owned: false,
           is_special_edition: false,
           tags: [],
           memo: '',
           registered_at: '',
         });
+      };
+
+      for (let v = 1; v <= newTotal; v += 1) {
+        addVolIfMissing(v);
       }
-      return added.length > 0 ? [...prev, ...added] : prev;
+
+      // 既刊最新巻より先の「発売予定新刊（12/16など）」も未所持枠として確実に追加
+      metaList.forEach((vm) => {
+        if (vm.volumeNumber > newTotal || (vm.salesDate && vm.salesDate >= todayIso)) {
+          addVolIfMissing(vm.volumeNumber);
+        }
+      });
+
+      return added.length > 0 ? [...updated, ...added] : updated;
     });
+  };
+
+  const handleAddManualUpcomingRelease = (
+    seriesId: string,
+    volumeNumber: number,
+    releaseDate: string
+  ) => {
+    const target = seriesList.find((s) => s.id === seriesId);
+    if (!target || volumeNumber < 1 || !/^\d{4}-\d{2}-\d{2}$/.test(releaseDate)) {
+      return;
+    }
+    const cleanTitle =
+      parseMangaTitleAndVolume(target.title).seriesTitle || target.title;
+    const seedNum = Math.abs(
+      seriesId.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0)
+    );
+
+    setBooks((prev) => {
+      const existing = prev.find(
+        (b) => b.series_id === seriesId && b.volume_number === volumeNumber
+      );
+      if (existing) {
+        return prev.map((b) =>
+          b.id === existing.id
+            ? { ...b, sales_date: releaseDate, is_owned: false }
+            : b
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: `${seriesId}-vol-${volumeNumber}`,
+          series_id: seriesId,
+          isbn: buildIsbn(seedNum % 9000, volumeNumber),
+          title: `${cleanTitle} ${volumeNumber}巻`,
+          volume_number: volumeNumber,
+          cover_url: generatePastelCover(
+            cleanTitle,
+            volumeNumber,
+            target.author,
+            target.accent_color
+          ),
+          sales_date: releaseDate,
+          is_owned: false,
+          is_special_edition: false,
+          tags: [],
+          memo: '',
+          registered_at: '',
+        },
+      ];
+    });
+    showToast(`『${target.title} ${volumeNumber}巻』（${releaseDate}発売）を予定に追加しました！`);
   };
 
   const dailyPushCheckedRef = useRef(false);
 
-  // 起動・復帰時：1日1回だけ購読中＆通知ON作品の新刊をチェックし、許可済みならスマホへ直接通知
+  // 起動・復帰時：1日1回、購読中＆通知ONの全作品についてNDL/JPRO＋iTunesから新刊・発売予定を自動照会
   useEffect(() => {
     if (dailyPushCheckedRef.current) return;
     if (seriesList.length === 0) return;
@@ -614,66 +704,96 @@ export function App() {
         typeof settings.releaseNotifyDaysAhead === 'number'
           ? Math.max(0, settings.releaseNotifyDaysAhead)
           : 3;
-      const windowEndDate = new Date();
-      windowEndDate.setDate(windowEndDate.getDate() + notifyDays);
-      const windowEndIso = windowEndDate.toISOString().slice(0, 10);
+      const endDate = new Date();
+      endDate.setDate(endDate.getDate() + notifyDays);
+      const windowEndIso = `${endDate.getFullYear()}-${String(
+        endDate.getMonth() + 1
+      ).padStart(2, '0')}-${String(endDate.getDate()).padStart(2, '0')}`;
 
       const readingSeriesIds = new Set(readingNotifySeries.map((s) => s.id));
-      const soonUpcoming = books.filter(
-        (b) =>
-          readingSeriesIds.has(b.series_id) &&
-          !b.is_owned &&
-          b.sales_date >= todayIso &&
-          b.sales_date <= windowEndIso
+      const soonTitles = new Set<string>(
+        books
+          .filter(
+            (b) =>
+              readingSeriesIds.has(b.series_id) &&
+              !b.is_owned &&
+              b.sales_date >= todayIso &&
+              b.sales_date <= windowEndIso
+          )
+          .map((b) => b.title)
       );
 
       const discovered: string[] = [];
-      for (const s of readingNotifySeries.slice(0, 3)) {
-        try {
-          const res = await searchSeriesByKeyword(s.title, settings.rakutenAppId);
-          const normTarget = normalizeSeriesTitle(s.title);
-          const exact = res.find((r) => normalizeSeriesTitle(r.title) === normTarget);
-          if (exact && exact.total_published > s.total_published) {
-            handleApplyDiscoveredVolumes(s.id, exact.total_published, exact.volumes);
-            discovered.push(`${s.title} ${exact.total_published}巻`);
+      // 全購読作品を3件ずつのバッチで並列照会
+      for (let i = 0; i < readingNotifySeries.length; i += 3) {
+        const batch = readingNotifySeries.slice(i, i + 3);
+        const results = await Promise.all(
+          batch.map(async (s) => {
+            try {
+              const res = await fetchUpcomingReleasesForSeries(
+                s,
+                settings.rakutenAppId
+              );
+              return { series: s, res };
+            } catch {
+              return { series: s, res: null };
+            }
+          })
+        );
+
+        results.forEach(({ series: s, res }) => {
+          if (!res) return;
+          if (
+            res.latestPublishedTotal > s.total_published ||
+            res.upcomingVolumes.length > 0
+          ) {
+            handleApplyDiscoveredVolumes(
+              s.id,
+              res.latestPublishedTotal,
+              res.discoveredVolumes
+            );
           }
-        } catch {
-          // 通信失敗時はオフラインのまま継続
-        }
+          if (res.latestPublishedTotal > s.total_published) {
+            discovered.push(`${s.title} ${res.latestPublishedTotal}巻`);
+          }
+          res.upcomingVolumes.forEach((uv) => {
+            if (uv.salesDate >= todayIso && uv.salesDate <= windowEndIso) {
+              soonTitles.add(uv.title);
+            }
+          });
+        });
       }
+
+      const soonList = Array.from(soonTitles);
 
       if (discovered.length > 0) {
         showToast(`新刊が見つかりました: ${discovered.join('・')}`);
+      } else if (soonList.length > 0) {
+        showToast(`まもなく発売の新刊が ${soonList.length}件 あります！`);
       }
 
-      if (discovered.length > 0 || soonUpcoming.length > 0) {
-        try {
-          localStorage.setItem(STORAGE_KEYS.LAST_PUSH_DATE, todayIso);
-        } catch {
-          // ignore storage errors
-        }
+      try {
+        localStorage.setItem(STORAGE_KEYS.LAST_PUSH_DATE, todayIso);
+      } catch {
+        // ignore storage errors
+      }
 
-        if (
-          settings.browserPushEnabled !== false &&
-          getPhoneNotificationStatus() === 'granted'
-        ) {
-          const parts: string[] = [];
-          if (discovered.length > 0) {
-            parts.push(`新刊追加: ${discovered.join('、')}`);
-          }
-          if (soonUpcoming.length > 0) {
-            parts.push(
-              `まもなく発売: ${soonUpcoming
-                .slice(0, 2)
-                .map((b) => b.title)
-                .join('、')}`
-            );
-          }
-          await sendLocalPushNotification({
-            title: '📚 MofuShelf 新刊お知らせ',
-            body: parts.join(' ／ '),
-          });
+      if (
+        (discovered.length > 0 || soonList.length > 0) &&
+        settings.browserPushEnabled !== false &&
+        getPhoneNotificationStatus() === 'granted'
+      ) {
+        const parts: string[] = [];
+        if (discovered.length > 0) {
+          parts.push(`新刊追加: ${discovered.slice(0, 2).join('、')}`);
         }
+        if (soonList.length > 0) {
+          parts.push(`まもなく発売: ${soonList.slice(0, 2).join('、')}`);
+        }
+        await sendLocalPushNotification({
+          title: '📚 MofuShelf 新刊お知らせ',
+          body: parts.join(' ／ '),
+        });
       }
     };
 
@@ -994,7 +1114,7 @@ export function App() {
               catalog.author,
               catalog.accent_color
             ),
-          sales_date: apiMeta?.salesDate || '2026-09-01',
+          sales_date: apiMeta?.salesDate || '2020-01-01',
           is_owned: owned,
           is_special_edition: false,
           tags: [],
@@ -1002,7 +1122,40 @@ export function App() {
           registered_at: owned ? new Date().toISOString() : '',
         });
       }
-      if (catalog.upcoming_volume) {
+      const extraUpcoming =
+        'upcoming_volumes' in catalog && catalog.upcoming_volumes
+          ? catalog.upcoming_volumes
+          : [];
+      extraUpcoming.forEach((uv) => {
+        if (newBooks.some((b) => b.volume_number === uv.volumeNumber)) return;
+        newBooks.push({
+          id: `${catalog.id}-vol-${uv.volumeNumber}`,
+          series_id: catalog.id,
+          isbn: uv.isbn || buildIsbn(seedNum % 9000, uv.volumeNumber),
+          title: uv.title || `${cleanTitle} ${uv.volumeNumber}巻`,
+          volume_number: uv.volumeNumber,
+          cover_url:
+            uv.coverUrl ||
+            generatePastelCover(
+              cleanTitle,
+              uv.volumeNumber,
+              catalog.author,
+              catalog.accent_color
+            ),
+          sales_date: uv.salesDate,
+          is_owned: false,
+          is_special_edition: false,
+          tags: [],
+          memo: '',
+          registered_at: '',
+        });
+      });
+      if (
+        catalog.upcoming_volume &&
+        !newBooks.some(
+          (b) => b.volume_number === catalog.upcoming_volume!.volume_number
+        )
+      ) {
         newBooks.push({
           id: `${catalog.id}-vol-${catalog.upcoming_volume.volume_number}`,
           series_id: catalog.id,
@@ -1112,7 +1265,7 @@ export function App() {
               catalog.author,
               matchedSeries.accent_color || catalog.accent_color
             ),
-          sales_date: apiMeta?.salesDate || new Date().toISOString().slice(0, 10),
+          sales_date: apiMeta?.salesDate || '2020-01-01',
           is_owned: owned,
           is_special_edition: false,
           tags: [],
@@ -1120,6 +1273,40 @@ export function App() {
           registered_at: owned ? new Date().toISOString() : '',
         });
       }
+
+      const extraUpcoming =
+        'upcoming_volumes' in catalog && catalog.upcoming_volumes
+          ? catalog.upcoming_volumes
+          : [];
+      extraUpcoming.forEach((uv) => {
+        if (
+          existingByVol.has(uv.volumeNumber) ||
+          missingBooks.some((b) => b.volume_number === uv.volumeNumber)
+        ) {
+          return;
+        }
+        missingBooks.push({
+          id: `${matchedSeries.id}-vol-${uv.volumeNumber}`,
+          series_id: matchedSeries.id,
+          isbn: uv.isbn || buildIsbn(seedNum % 9000, uv.volumeNumber),
+          title: uv.title || `${cleanTitle} ${uv.volumeNumber}巻`,
+          volume_number: uv.volumeNumber,
+          cover_url:
+            uv.coverUrl ||
+            generatePastelCover(
+              cleanTitle,
+              uv.volumeNumber,
+              catalog.author,
+              matchedSeries.accent_color || catalog.accent_color
+            ),
+          sales_date: uv.salesDate,
+          is_owned: false,
+          is_special_edition: false,
+          tags: [],
+          memo: '',
+          registered_at: '',
+        });
+      });
 
       return [...updatedExisting, ...missingBooks];
     });
@@ -1282,6 +1469,7 @@ export function App() {
               onOpenSettings={() => switchTab('settings')}
               onMarkBookPurchased={handleToggleBookOwned}
               onApplyDiscoveredVolumes={handleApplyDiscoveredVolumes}
+              onAddManualUpcomingRelease={handleAddManualUpcomingRelease}
               onShowToast={showToast}
             />
           )}

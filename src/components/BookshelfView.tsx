@@ -981,8 +981,9 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     const isMissing = selectedSummary.missingVolumes.includes(
                       book.volume_number
                     );
-                    const isUpcoming =
-                      book.volume_number > selectedSummary.totalPublished;
+                    const isUpcoming = selectedSummary.upcomingBooks.some(
+                      (u) => u.id === book.id
+                    );
                     const bounced = bouncedBookId === book.id;
 
                     return (

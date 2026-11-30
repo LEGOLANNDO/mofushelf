@@ -1,10 +1,12 @@
 import { CATALOG_SERIES } from '../data/mockData';
 import { CatalogSeries, MangaMediaType, Series } from '../types/manga';
 import { generatePastelCover } from '../utils/coverGenerator';
+import { getTodayIso } from '../utils/mangaHelpers';
 
 export interface ParsedMangaTitle {
   seriesTitle: string;
   volumeNumber: number;
+  hasExplicitVolume?: boolean;
   isSpecialEdition: boolean;
   mediaType: MangaMediaType;
 }
@@ -34,6 +36,7 @@ export interface OpenBdVolumeMeta {
 export interface FetchedCatalogSeries extends CatalogSeries {
   source: 'openbd' | 'rakuten' | 'ndl' | 'itunes';
   volumes?: OpenBdVolumeMeta[];
+  upcoming_volumes?: OpenBdVolumeMeta[];
 }
 
 export const OPENBD_REAL_SERIES_PRESETS: {
@@ -127,7 +130,10 @@ export function stripParallelTitle(raw: string): string {
 }
 
 const NOVEL_IMPRINT_RE =
-  /(MF文庫J|電撃文庫|角川スニーカー文庫|スニーカー文庫|富士見ファンタジア文庫|ファンタジア文庫|GA文庫|HJ文庫|講談社ラノベ文庫|ガガガ文庫|オーバーラップ文庫|ダッシュエックス文庫|スーパーダッシュ文庫|GCN文庫|ファミ通文庫|カドカワBOOKS|MFブックス|ツギクルブックス|ヒーロー文庫|モーニングスターブックス|アース・スターノベル|富士見L文庫|角川文庫|新潮文庫|講談社文庫|集英社文庫|ハヤカワ文庫|角川つばさ文庫)/i;
+  /(MF文庫J|電撃文庫|角川スニーカー文庫|スニーカー文庫|富士見ファンタジア文庫|ファンタジア文庫|GA文庫|HJ文庫|講談社ラノベ文庫|ガガガ文庫|オーバーラップ文庫|ダッシュエックス文庫|スーパーダッシュ文庫|GCN文庫|ファミ通文庫|カドカワBOOKS|MFブックス|ツギクルブックス|ヒーロー文庫|モーニングスターブックス|アース・スターノベル|富士見L文庫|角川文庫|新潮文庫|講談社文庫|集英社文庫|ハヤカワ文庫|角川つばさ文庫|JUMP\s*j\s*BOOKS|小学館ジュニア文庫|集英社みらい文庫)/i;
+
+const COMIC_IMPRINT_RE =
+  /(コミックス|コミック|KCデラックス|講談社KC|ジャンプ|少年サンデー|サンデーうぇぶり|マガジン|ガンガン|ヤング|モーニング|アフタヌーン|バンブー|ボニータ|リュエル|ハヤコミ|花とゆめ|マーガレット|りぼん|チャンピオン|ビームコミックス|電撃コミックス|MFコミックス|角川コミックス)/i;
 
 const COMIC_EXPLICIT_RE =
   /(?:【|\(|（|\[)(?:コミック|コミックス|漫画|マンガ|comic|comics)(?:】|\)|）|\])|コミカライズ|漫画版|コミック版/i;
@@ -170,6 +176,10 @@ export function detectMediaType(options: {
     (NOVEL_IMPRINT_RE.test(publisher) || NOVEL_IMPRINT_RE.test(combinedTitle))
   ) {
     return 'novel';
+  }
+
+  if (COMIC_IMPRINT_RE.test(publisher)) {
+    return 'comic';
   }
 
   return 'comic';
@@ -217,7 +227,7 @@ export function parseExplicitVolumeString(volRaw?: string): number | null {
 
 export function isNoiseBookItem(title: string, volumeStr?: string): boolean {
   const combined = toHalfWidth(`${title} ${volumeStr || ''}`);
-  return /(総集編|公式ファンブック|ファンブック|キャラクターブック|公式ガイド|ガイドブック|副読本|画集|イラスト集|図録|原画集|アンソロジー|アニメコミックス|フィルムコミック|カレンダー|ステッカー|シール|分冊版|単話版?|合本版|全巻セット|セット買い|ベスト10|spoon\.2di|\bmagazine\b|週刊少年|月刊少年|ジャンプgiga|徹底解説|読み解く|検定|大研究|劇場版)/i.test(
+  return /(総集編|公式ファンブック|ファンブック|キャラクターブック|公式ガイド|ガイドブック|副読本|画集|イラスト集|図録|原画集|アンソロジー|アニメコミックス|フィルムコミック|カレンダー|ステッカー|シールブック|シール|ぬりえ|フォトブック|photo\s*book|music\s*collection|サウンドトラック|スコア|分冊版|単話版?|合本版|全巻セット|セット買い|ベスト10|spoon\.2di|\bmagazine\b|週刊少年|月刊少年|ジャンプgiga|徹底解説|読み解く|検定|大研究|劇場版)/i.test(
     combined
   );
 }
@@ -254,7 +264,7 @@ export function parseMangaTitleAndVolume(rawTitle: string): ParsedMangaTitle {
       ''
     )
     .replace(
-      /[【\[（(]?(特装版|限定版|同梱版|小冊子付き版?|通常版)[】\]）)]?/g,
+      /[【\[（(]?[^\s【\[（(]*?(?:付き特装版|付き限定版|付特装版|付限定版|特装版|限定版|同梱版|小冊子付き版?|通常版)[】\]）)]?/g,
       ''
     )
     .replace(
@@ -333,9 +343,11 @@ export function parseMangaTitleAndVolume(rawTitle: string): ParsedMangaTitle {
       ? { title: jpOnly, volume: firstPass.volume }
       : extractVolAndTitle(jpOnly, true);
 
+  const resolvedVol = secondPass.volume ?? firstPass.volume;
   return {
     seriesTitle: stripParallelTitle(secondPass.title) || jpOnly || half,
-    volumeNumber: secondPass.volume ?? firstPass.volume ?? 1,
+    volumeNumber: resolvedVol ?? 1,
+    hasExplicitVolume: resolvedVol !== null,
     isSpecialEdition,
     mediaType,
   };
@@ -666,6 +678,8 @@ interface RawVolumeContribution {
   author: string;
   publisher: string;
   volumeNumber: number;
+  hasExplicitVolume?: boolean;
+  isSpecialEdition?: boolean;
   isbn: string;
   coverUrl: string;
   salesDate: string;
@@ -719,6 +733,8 @@ async function fetchItunesContributions(
         author: (item.artistName || '著者情報なし').trim(),
         publisher: '電子書籍 / 単行本',
         volumeNumber: parsed.volumeNumber,
+        hasExplicitVolume: parsed.hasExplicitVolume,
+        isSpecialEdition: parsed.isSpecialEdition,
         isbn: '',
         coverUrl,
         salesDate: item.releaseDate ? item.releaseDate.slice(0, 10) : '',
@@ -792,6 +808,152 @@ async function fetchRakutenContributions(
   }
 }
 
+function getLocalDateOffsetIso(daysOffset: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function normalizeExactIsoDate(raw?: string): string {
+  if (!raw) return '';
+  const m = toHalfWidth(raw)
+    .trim()
+    .match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/);
+  if (!m) return '';
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31) return '';
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+interface UpcomingFeedItem {
+  t: string; // raw title
+  v?: string; // dcndl:volume
+  d: string; // YYYY-MM-DD
+  i?: string; // ISBN-13
+  p?: string; // publisher
+  s?: string; // series imprint
+  a?: string; // author
+}
+
+interface UpcomingFeedPayload {
+  generated_at: string;
+  from: string;
+  until: string;
+  count: number;
+  items: UpcomingFeedItem[];
+}
+
+let cachedUpcomingFeedPromise: Promise<UpcomingFeedItem[]> | null = null;
+
+async function loadUpcomingComicsFeed(): Promise<UpcomingFeedItem[]> {
+  if (cachedUpcomingFeedPromise) return cachedUpcomingFeedPromise;
+
+  cachedUpcomingFeedPromise = (async () => {
+    try {
+      const base =
+        typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+          ? import.meta.env.BASE_URL
+          : '/';
+      const prefix = base.endsWith('/') ? base : `${base}/`;
+      const url = `${prefix}upcoming-comics.json`;
+      const res = await fetch(url);
+      if (!res.ok) return [];
+      const json = (await res.json()) as UpcomingFeedPayload;
+      return Array.isArray(json.items) ? json.items : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const items = await cachedUpcomingFeedPromise;
+  if (items.length === 0) {
+    cachedUpcomingFeedPromise = null;
+  }
+  return items;
+}
+
+/**
+ * 同オリジンで毎朝自動更新される JPRO 出版予定フィード（upcoming-comics.json）から、
+ * 対象作品に一致する近日発売・発売予定の新刊情報をCORSエラーゼロ＆高速に取得する。
+ */
+export async function fetchNdlUpcomingContributions(
+  keyword: string,
+  fromDateIso = getLocalDateOffsetIso(-7)
+): Promise<RawVolumeContribution[]> {
+  const cleanQ = stripMediaTagForCompare(keyword)
+    .replace(/[【】「」『』]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const normQ = getSeriesIdentityKey(cleanQ) || normalizeSeriesTitle(cleanQ);
+  if (normQ.length < 2) return [];
+
+  const feedItems = await loadUpcomingComicsFeed();
+  if (feedItems.length === 0) return [];
+
+  const list: RawVolumeContribution[] = [];
+  for (const item of feedItems) {
+    const salesDate = normalizeExactIsoDate(item.d);
+    if (!salesDate || salesDate < fromDateIso) continue;
+    if (isNoiseBookItem(item.t, item.v)) continue;
+
+    const normRaw = normalizeSeriesTitle(item.t);
+    if (!normRaw.includes(normQ) && !normQ.includes(normRaw)) {
+      // 正規化タイトルで部分一致しない場合も、巻数除去後キーで念のため照合
+      const parsedQuick = parseMangaTitleAndVolume(item.t);
+      const itemKey = getSeriesIdentityKey(parsedQuick.seriesTitle);
+      if (
+        !itemKey ||
+        (!itemKey.includes(normQ) &&
+          !normQ.includes(itemKey) &&
+          !areSeriesSameWork(
+            { title: parsedQuick.seriesTitle, publisher: `${item.p || ''} ${item.s || ''}` },
+            { title: cleanQ }
+          ))
+      ) {
+        continue;
+      }
+    }
+
+    const parsed = parseMangaTitleAndVolume(item.t);
+    const explicitVol = parseExplicitVolumeString(item.v);
+    const volumeNumber = explicitVol ?? parsed.volumeNumber;
+    const hasExplicitVolume =
+      explicitVol !== null || Boolean(parsed.hasExplicitVolume);
+    if (!parsed.seriesTitle || volumeNumber < 1 || volumeNumber > 200) continue;
+
+    const publisher = (item.p || '出版社不明').trim();
+    const imprint = (item.s || '').normalize('NFKC').trim();
+    const mediaType = detectMediaType({
+      rawTitle: item.t,
+      seriesTitle: parsed.seriesTitle,
+      publisher: `${publisher} ${imprint}`.trim(),
+    });
+
+    list.push({
+      seriesTitle: parsed.seriesTitle,
+      author: (item.a || '著者情報なし').trim(),
+      publisher,
+      volumeNumber,
+      hasExplicitVolume,
+      isSpecialEdition: parsed.isSpecialEdition,
+      isbn: item.i || '',
+      coverUrl: '',
+      salesDate,
+      source: 'ndl',
+      mediaType,
+      hasRealCover: false,
+      hasRealIsbn: Boolean(item.i),
+    });
+  }
+
+  return list;
+}
+
 export async function searchSeriesByKeyword(
   keyword: string,
   rakutenAppId = '',
@@ -800,13 +962,16 @@ export async function searchSeriesByKeyword(
   const q = keyword.trim();
   if (!q) return [];
 
-  const [itunesInitial, rakutenInitial] = await Promise.all([
+  const [itunesInitial, rakutenInitial, ndlUpcoming] = await Promise.all([
     fetchItunesContributions(q),
     fetchRakutenContributions(q, rakutenAppId, byAuthor),
+    byAuthor ? Promise.resolve([]) : fetchNdlUpcomingContributions(q),
   ]);
 
-  const allContributions = [...rakutenInitial, ...itunesInitial];
+  const allContributions = [...rakutenInitial, ...ndlUpcoming, ...itunesInitial];
   if (allContributions.length === 0) return [];
+
+  const todayIso = getTodayIso();
 
   const grouped = new Map<
     string,
@@ -817,7 +982,14 @@ export async function searchSeriesByKeyword(
       author: string;
       publisher: string;
       source: 'ndl' | 'itunes' | 'rakuten' | 'openbd';
-      volumeMap: Map<number, OpenBdVolumeMeta & { hasRealCover: boolean; hasRealIsbn: boolean }>;
+      volumeMap: Map<
+        number,
+        OpenBdVolumeMeta & {
+          hasRealCover: boolean;
+          hasRealIsbn: boolean;
+          isSpecialEdition?: boolean;
+        }
+      >;
       hasNdlOrRakuten: boolean;
       maxVol: number;
     }
@@ -903,12 +1075,15 @@ export async function searchSeriesByKeyword(
         isbn: item.isbn || buildSyntheticIsbn(matchedKey, item.volumeNumber),
         title: `${displayTitle} ${item.volumeNumber}巻`,
         coverUrl: item.coverUrl,
-        salesDate: item.salesDate || new Date().toISOString().slice(0, 10),
+        salesDate: item.salesDate || '',
         hasRealCover: item.hasRealCover,
         hasRealIsbn: item.hasRealIsbn,
+        isSpecialEdition: item.isSpecialEdition,
       });
     } else {
-      if (!existingVol.hasRealIsbn && item.hasRealIsbn && item.isbn) {
+      const preferNew =
+        existingVol.isSpecialEdition && !item.isSpecialEdition;
+      if ((preferNew || !existingVol.hasRealIsbn) && item.hasRealIsbn && item.isbn) {
         existingVol.isbn = item.isbn;
         existingVol.hasRealIsbn = true;
       }
@@ -916,8 +1091,14 @@ export async function searchSeriesByKeyword(
         existingVol.coverUrl = item.coverUrl;
         existingVol.hasRealCover = true;
       }
-      if (item.salesDate && (!existingVol.salesDate || item.source === 'ndl')) {
+      if (
+        item.salesDate &&
+        (!existingVol.salesDate || item.source === 'ndl' || preferNew)
+      ) {
         existingVol.salesDate = item.salesDate;
+      }
+      if (preferNew) {
+        existingVol.isSpecialEdition = false;
       }
     }
   }
@@ -941,7 +1122,7 @@ export async function searchSeriesByKeyword(
   scored.sort((a, b) => b.score - a.score);
   const topGroups = scored.slice(0, 12);
 
-  // 最上位候補のNDL実ISBNについて、openBDから書影がある巻を一括補完（最大40件ずつ）
+  // 上位候補の実ISBNについて、openBDから書影がある巻を一括補完（最大40件）
   const primary = topGroups[0];
   if (primary) {
     const realIsbns = Array.from(primary.g.volumeMap.values())
@@ -977,14 +1158,26 @@ export async function searchSeriesByKeyword(
   const palette = ['#FF8FA3', '#7AD9C5', '#F6C453', '#A68CF2', '#FFA97A'];
   return topGroups.map(({ key, g }, idx) => {
     const accent = palette[idx % palette.length];
-    const total = Math.max(1, g.maxVol);
     const displayTitle = formatSeriesTitleWithMedia(g.title, g.mediaType);
     const repCover =
       Array.from(g.volumeMap.values()).find((v) => v.hasRealCover)?.coverUrl || '';
 
-    // 1巻〜最新巻(total)まで欠番なくメタデータを構築
+    const allKnownVols = Array.from(g.volumeMap.values());
+    const publishedKnown = allKnownVols.filter(
+      (v) => !v.salesDate || v.salesDate <= todayIso
+    );
+    const futureKnown = allKnownVols
+      .filter((v) => v.salesDate && v.salesDate > todayIso)
+      .sort((a, b) => a.volumeNumber - b.volumeNumber);
+
+    const publishedTotal =
+      publishedKnown.length > 0
+        ? Math.max(...publishedKnown.map((v) => v.volumeNumber))
+        : Math.max(1, g.maxVol - futureKnown.length);
+
+    // 1巻〜既刊最新巻まで欠番なくメタデータを構築（日付不明の過去巻に今日を入れない）
     const fullVolumes: OpenBdVolumeMeta[] = [];
-    for (let v = 1; v <= total; v += 1) {
+    for (let v = 1; v <= publishedTotal; v += 1) {
       const existing = g.volumeMap.get(v);
       const cover =
         existing?.coverUrl ||
@@ -995,8 +1188,26 @@ export async function searchSeriesByKeyword(
         isbn: existing?.isbn || buildSyntheticIsbn(key, v),
         title: `${displayTitle} ${v}巻`,
         coverUrl: cover,
-        salesDate: existing?.salesDate || new Date().toISOString().slice(0, 10),
+        salesDate: existing?.salesDate || '2020-01-01',
       });
+    }
+
+    // 発売予定の新刊（salesDate > today）もメタデータに含める
+    const upcomingMetas: OpenBdVolumeMeta[] = [];
+    for (const fv of futureKnown) {
+      const meta: OpenBdVolumeMeta = {
+        volumeNumber: fv.volumeNumber,
+        isbn: fv.isbn || buildSyntheticIsbn(key, fv.volumeNumber),
+        title: `${displayTitle} ${fv.volumeNumber}巻`,
+        coverUrl:
+          fv.coverUrl ||
+          generatePastelCover(displayTitle, fv.volumeNumber, g.author, accent),
+        salesDate: fv.salesDate,
+      };
+      upcomingMetas.push(meta);
+      if (fv.volumeNumber > publishedTotal) {
+        fullVolumes.push(meta);
+      }
     }
 
     return {
@@ -1004,14 +1215,173 @@ export async function searchSeriesByKeyword(
       title: displayTitle,
       author: g.author,
       publisher: g.publisher,
-      total_published: total,
+      total_published: Math.max(1, publishedTotal),
       status: 'reading',
       media_type: g.mediaType,
       accent_color: accent,
       source: g.source,
       volumes: fullVolumes,
+      upcoming_volumes: upcomingMetas,
     };
   });
+}
+
+export interface SeriesNewReleaseCheckResult {
+  latestPublishedTotal: number;
+  discoveredVolumes: OpenBdVolumeMeta[];
+  upcomingVolumes: OpenBdVolumeMeta[];
+}
+
+/**
+ * 登録済み1作品について、NDL/JPRO（出版予定）＋ iTunes ＋ 楽天API から
+ * 最新既刊および発売予定新刊（12/16など今後の発売日含む）を直接取得する。
+ */
+export async function fetchUpcomingReleasesForSeries(
+  series: Series,
+  rakutenAppId = ''
+): Promise<SeriesNewReleaseCheckResult> {
+  const todayIso = getTodayIso();
+  const seriesMedia =
+    series.media_type ||
+    detectMediaType({ rawTitle: series.title, publisher: series.publisher });
+  const baseTitle = stripMediaTagForCompare(series.title) || series.title;
+
+  const [ndlItems, itunesItems, rakutenItems] = await Promise.all([
+    fetchNdlUpcomingContributions(baseTitle, getLocalDateOffsetIso(-14)),
+    fetchItunesContributions(baseTitle),
+    fetchRakutenContributions(baseTitle, rakutenAppId, false),
+  ]);
+
+  const matchedByVol = new Map<
+    number,
+    OpenBdVolumeMeta & {
+      hasRealCover: boolean;
+      hasRealIsbn: boolean;
+      isSpecialEdition?: boolean;
+      source: RawVolumeContribution['source'];
+    }
+  >();
+
+  const candidates = [...ndlItems, ...rakutenItems, ...itunesItems];
+  for (const item of candidates) {
+    if (
+      !areSeriesSameWork(
+        {
+          title: item.seriesTitle,
+          mediaType: item.mediaType,
+          publisher: item.publisher,
+        },
+        {
+          title: series.title,
+          mediaType: seriesMedia,
+          publisher: series.publisher,
+        }
+      )
+    ) {
+      continue;
+    }
+
+    // 複数巻シリーズに対して巻数表記のない単発関連本が「1巻」として紛れ込むのを防止
+    if (
+      series.total_published >= 2 &&
+      item.hasExplicitVolume === false &&
+      item.volumeNumber === 1
+    ) {
+      continue;
+    }
+
+    const existing = matchedByVol.get(item.volumeNumber);
+    if (!existing) {
+      matchedByVol.set(item.volumeNumber, {
+        volumeNumber: item.volumeNumber,
+        isbn: item.isbn || '',
+        title: `${series.title} ${item.volumeNumber}巻`,
+        coverUrl: item.coverUrl || '',
+        salesDate: item.salesDate || '',
+        hasRealCover: item.hasRealCover,
+        hasRealIsbn: item.hasRealIsbn,
+        isSpecialEdition: item.isSpecialEdition,
+        source: item.source,
+      });
+    } else {
+      const preferRegular = existing.isSpecialEdition && !item.isSpecialEdition;
+      if ((preferRegular || !existing.hasRealIsbn) && item.hasRealIsbn && item.isbn) {
+        existing.isbn = item.isbn;
+        existing.hasRealIsbn = true;
+      }
+      if (!existing.hasRealCover && item.hasRealCover && item.coverUrl) {
+        existing.coverUrl = item.coverUrl;
+        existing.hasRealCover = true;
+      }
+      // 発売予定日（今日以降）は NDL/JPRO や通常版を最優先で反映
+      if (
+        item.salesDate &&
+        (!existing.salesDate ||
+          (item.source === 'ndl' && existing.source !== 'ndl') ||
+          preferRegular ||
+          (item.salesDate >= todayIso && existing.salesDate < todayIso))
+      ) {
+        existing.salesDate = item.salesDate;
+      }
+      if (preferRegular) {
+        existing.isSpecialEdition = false;
+      }
+    }
+  }
+
+  // openBDで新刊の実ISBNから書影を補完
+  const isbnsToCover = Array.from(matchedByVol.values())
+    .filter((v) => v.hasRealIsbn && !v.hasRealCover && v.isbn)
+    .map((v) => v.isbn)
+    .slice(0, 20);
+  if (isbnsToCover.length > 0) {
+    try {
+      const obRes = await fetch(
+        `https://api.openbd.jp/v1/get?isbn=${isbnsToCover.join(',')}`
+      );
+      if (obRes.ok) {
+        const obJson = (await obRes.json()) as (OpenBdItem | null)[];
+        obJson.forEach((obItem, idx) => {
+          if (!obItem?.summary?.cover || !obItem.summary.cover.startsWith('http')) {
+            return;
+          }
+          const targetIsbn = obItem.summary.isbn || isbnsToCover[idx];
+          for (const vol of matchedByVol.values()) {
+            if (vol.isbn === targetIsbn && !vol.hasRealCover) {
+              vol.coverUrl = obItem.summary.cover;
+              vol.hasRealCover = true;
+            }
+          }
+        });
+      }
+    } catch {
+      // ignore cover lookup error
+    }
+  }
+
+  const allMetas = Array.from(matchedByVol.values())
+    .sort((a, b) => a.volumeNumber - b.volumeNumber)
+    .map((v) => ({
+      volumeNumber: v.volumeNumber,
+      isbn: v.isbn,
+      title: v.title,
+      coverUrl: v.coverUrl,
+      salesDate: v.salesDate,
+    }));
+
+  const publishedMax = allMetas
+    .filter((v) => !v.salesDate || v.salesDate <= todayIso)
+    .reduce((acc, v) => Math.max(acc, v.volumeNumber), series.total_published);
+
+  const upcomingVolumes = allMetas.filter(
+    (v) => Boolean(v.salesDate) && v.salesDate >= todayIso
+  );
+
+  return {
+    latestPublishedTotal: publishedMax,
+    discoveredVolumes: allMetas,
+    upcomingVolumes,
+  };
 }
 
 export async function fetchSeriesByOpenBdPreset(

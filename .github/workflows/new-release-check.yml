@@ -1,16 +1,52 @@
-name: Daily New Manga Release Check
+name: Daily New Manga Release Check & Feed Update
 
 on:
   schedule:
-    # 毎日 日本時間 08:00 (UTC 23:00) に実行
-    - cron: '0 23 * * *'
+    # 毎日 日本時間 06:00 (UTC 21:00) に実行し、向こう60日分の新刊予定フィードを自動更新
+    - cron: '0 21 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  check-new-releases:
+  update-upcoming-feed:
     runs-on: ubuntu-latest
     steps:
-      - name: Check reading series via Rakuten Books API & notify Discord
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Fetch latest 60-day upcoming comics from NDL/JPRO
+        run: node scripts/update-upcoming-feed.mjs
+
+      - name: Commit updated upcoming-comics.json to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet public/upcoming-comics.json; then
+            git add public/upcoming-comics.json
+            git commit -m "chore: daily update upcoming-comics.json feed"
+            git push origin HEAD:main
+          fi
+
+      - name: Sync upcoming-comics.json to gh-pages
+        run: |
+          cp public/upcoming-comics.json /tmp/upcoming-comics.json
+          git fetch origin gh-pages
+          git checkout gh-pages
+          cp /tmp/upcoming-comics.json upcoming-comics.json
+          if ! git diff --quiet upcoming-comics.json; then
+            git add upcoming-comics.json
+            git commit -m "chore: daily update upcoming-comics.json on gh-pages"
+            git push origin gh-pages
+          fi
+
+      - name: Optional Discord webhook notification (when secrets configured)
         env:
           RAKUTEN_APP_ID: ${{ secrets.RAKUTEN_APP_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
@@ -21,7 +57,7 @@ jobs:
             async function main() {
               const { RAKUTEN_APP_ID, DISCORD_WEBHOOK_URL, SUPABASE_URL, SUPABASE_ANON_KEY } = process.env;
               if (!RAKUTEN_APP_ID || !DISCORD_WEBHOOK_URL) {
-                console.log("RAKUTEN_APP_ID or DISCORD_WEBHOOK_URL not configured. Skipping.");
+                console.log("Discord secrets not configured. Feed update complete.");
                 return;
               }
               let seriesList = [];

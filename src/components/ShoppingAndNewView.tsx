@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -8,15 +8,16 @@ import {
   Copy,
   ExternalLink,
   Loader2,
+  Plus,
   RefreshCw,
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
+  X,
 } from 'lucide-react';
 import {
   OpenBdVolumeMeta,
-  normalizeSeriesTitle,
-  searchSeriesByKeyword,
+  fetchUpcomingReleasesForSeries,
 } from '../services/bookApi';
 import {
   downloadReleaseCalendarIcs,
@@ -33,6 +34,8 @@ import {
   getTodayIso,
 } from '../utils/mangaHelpers';
 
+const SESSION_CHECKED_IDS_KEY = 'mofushelf_release_checked_ids_v1';
+
 interface ShoppingAndNewViewProps {
   seriesList: Series[];
   books: Book[];
@@ -47,6 +50,11 @@ interface ShoppingAndNewViewProps {
     totalPublished: number,
     volumesMeta?: OpenBdVolumeMeta[]
   ) => void;
+  onAddManualUpcomingRelease?: (
+    seriesId: string,
+    volumeNumber: number,
+    releaseDate: string
+  ) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -60,11 +68,17 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
   onOpenSettings,
   onMarkBookPurchased,
   onApplyDiscoveredVolumes,
+  onAddManualUpcomingRelease,
   onShowToast,
 }) => {
   const [subTab, setSubTab] = useState<'upcoming' | 'shopping'>('upcoming');
   const [isCheckingApi, setIsCheckingApi] = useState(false);
   const [apiCheckLog, setApiCheckLog] = useState<string | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualSeriesId, setManualSeriesId] = useState<string>('');
+  const [manualVol, setManualVol] = useState<number>(1);
+  const [manualDate, setManualDate] = useState<string>(() => getTodayIso());
+  const autoCheckRunningRef = useRef(false);
   const today = getTodayIso();
 
   const seriesMap = useMemo(() => {
@@ -73,16 +87,51 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
     return map;
   }, [seriesList]);
 
+  const readingSeriesList = useMemo(
+    () => seriesList.filter((s) => s.status === 'reading'),
+    [seriesList]
+  );
+
+  // 手動予定追加フォームの初期選択同期
+  useEffect(() => {
+    if (!manualOpen) return;
+    const defaultSeries =
+      seriesMap.get(manualSeriesId) || readingSeriesList[0] || seriesList[0];
+    if (defaultSeries && defaultSeries.id !== manualSeriesId) {
+      setManualSeriesId(defaultSeries.id);
+      const summary = getSeriesSummary(defaultSeries, books);
+      setManualVol(Math.max(1, summary.totalPublished + 1));
+    }
+  }, [manualOpen, manualSeriesId, readingSeriesList, seriesList, seriesMap, books]);
+
   // 購読中シリーズの発売予定新刊（本日以降すべて）
   const upcomingReleases = useMemo(() => {
     return books
       .filter((b) => {
         const s = seriesMap.get(b.series_id);
         if (!s || s.status !== 'reading') return false;
-        return !b.is_owned && b.sales_date >= today;
+        return !b.is_owned && Boolean(b.sales_date) && b.sales_date >= today;
       })
-      .sort((a, b) => a.sales_date.localeCompare(b.sales_date));
+      .sort(
+        (a, b) =>
+          a.sales_date.localeCompare(b.sales_date) ||
+          a.volume_number - b.volume_number
+      );
   }, [books, seriesMap, today]);
+
+  const { withinWindowReleases, laterReleases } = useMemo(() => {
+    const within: Book[] = [];
+    const later: Book[] = [];
+    upcomingReleases.forEach((b) => {
+      const days = computeDaysUntil(b.sales_date);
+      if (days >= 0 && days <= releaseNotifyDaysAhead) {
+        within.push(b);
+      } else {
+        later.push(b);
+      }
+    });
+    return { withinWindowReleases: within, laterReleases: later };
+  }, [upcomingReleases, releaseNotifyDaysAhead]);
 
   // 抜け巻＆未所持既刊のお買い物リスト
   const shoppingItems = useMemo(() => {
@@ -110,6 +159,149 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
     });
   }, [seriesList, books]);
 
+  const executeReleaseCheck = async (
+    targetSeries: Series[],
+    silent = false
+  ) => {
+    if (targetSeries.length === 0) {
+      if (!silent) {
+        setApiCheckLog('「購読中」に設定されている作品がありません。');
+        onShowToast('新刊チェック対象がありません');
+      }
+      return;
+    }
+
+    setIsCheckingApi(true);
+    setApiCheckLog(
+      `購読中 ${targetSeries.length}作品の発売予定・最新刊を確認中...`
+    );
+
+    try {
+      let newlyFoundUpcoming = 0;
+      let newlyPublishedCount = 0;
+      const foundLabels: string[] = [];
+      let checkedDone = 0;
+
+      for (let i = 0; i < targetSeries.length; i += 3) {
+        const batch = targetSeries.slice(i, i + 3);
+        const batchResults = await Promise.all(
+          batch.map(async (s) => {
+            try {
+              const res = await fetchUpcomingReleasesForSeries(s, rakutenAppId);
+              return { series: s, res };
+            } catch {
+              return { series: s, res: null };
+            }
+          })
+        );
+
+        checkedDone += batch.length;
+        if (targetSeries.length > 3 && checkedDone < targetSeries.length) {
+          setApiCheckLog(
+            `発売予定を確認中... (${checkedDone} / ${targetSeries.length}作品)`
+          );
+        }
+
+        batchResults.forEach(({ series: s, res }) => {
+          if (!res) return;
+          if (
+            res.latestPublishedTotal > s.total_published ||
+            res.upcomingVolumes.length > 0 ||
+            res.discoveredVolumes.length > 0
+          ) {
+            onApplyDiscoveredVolumes(
+              s.id,
+              res.latestPublishedTotal,
+              res.discoveredVolumes
+            );
+          }
+
+          if (res.latestPublishedTotal > s.total_published) {
+            newlyPublishedCount += 1;
+            foundLabels.push(`${s.title} ${res.latestPublishedTotal}巻`);
+          }
+          res.upcomingVolumes.forEach((uv) => {
+            newlyFoundUpcoming += 1;
+            foundLabels.push(`${s.title} ${uv.volumeNumber}巻 (${uv.salesDate})`);
+          });
+        });
+      }
+
+      // セッション内チェック済みIDを記録
+      try {
+        const prevIds = JSON.parse(
+          sessionStorage.getItem(SESSION_CHECKED_IDS_KEY) || '[]'
+        ) as string[];
+        const merged = Array.from(
+          new Set([...prevIds, ...targetSeries.map((s) => s.id)])
+        );
+        sessionStorage.setItem(SESSION_CHECKED_IDS_KEY, JSON.stringify(merged));
+      } catch {
+        // ignore storage errors
+      }
+
+      if (newlyFoundUpcoming > 0 || newlyPublishedCount > 0) {
+        const summaryMsg =
+          newlyFoundUpcoming > 0
+            ? `発売予定の新刊を ${newlyFoundUpcoming}件 取得しました！`
+            : `${newlyPublishedCount}作品の最新刊を反映しました！`;
+        setApiCheckLog(
+          `${summaryMsg}（${foundLabels.slice(0, 3).join('、')}${
+            foundLabels.length > 3 ? ' ほか' : ''
+          }）`
+        );
+        if (!silent) {
+          onShowToast(summaryMsg);
+        }
+        if (
+          !silent &&
+          browserPushEnabled &&
+          getPhoneNotificationStatus() === 'granted'
+        ) {
+          await sendLocalPushNotification({
+            title: '📚 MofuShelf 新刊チェック',
+            body: foundLabels.slice(0, 2).join('、'),
+          });
+        }
+      } else {
+        setApiCheckLog(
+          `確認完了（購読中 ${targetSeries.length}作品）：現時点で未登録の発売予定はありません。`
+        );
+        if (!silent) {
+          onShowToast('新刊チェック完了：最新の状態です');
+        }
+      }
+    } catch {
+      setApiCheckLog('新刊の確認中に通信エラーが発生しました。');
+    } finally {
+      setIsCheckingApi(false);
+    }
+  };
+
+  // 「新刊・買物」タブ表示時：まだこのセッションで未照会の購読作品があれば自動チェック
+  useEffect(() => {
+    if (autoCheckRunningRef.current || readingSeriesList.length === 0) return;
+
+    let checkedIds = new Set<string>();
+    try {
+      const raw = sessionStorage.getItem(SESSION_CHECKED_IDS_KEY);
+      if (raw) {
+        checkedIds = new Set(JSON.parse(raw) as string[]);
+      }
+    } catch {
+      // ignore
+    }
+
+    const unchecked = readingSeriesList.filter((s) => !checkedIds.has(s.id));
+    if (unchecked.length === 0) return;
+
+    autoCheckRunningRef.current = true;
+    void executeReleaseCheck(unchecked, true).finally(() => {
+      autoCheckRunningRef.current = false;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readingSeriesList.map((s) => s.id).join(',')]);
+
   const handleCopyShoppingList = async () => {
     if (shoppingItems.length === 0) return;
     const grouped = new Map<string, number[]>();
@@ -131,65 +323,6 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
       onShowToast('買うリストをクリップボードにコピーしました！');
     } catch {
       onShowToast('コピーに失敗しました');
-    }
-  };
-
-  const handleRunNewReleaseCheck = async () => {
-    const readingSeries = seriesList.filter(
-      (s) => s.status === 'reading' && s.notify_new_release
-    );
-    if (readingSeries.length === 0) {
-      setApiCheckLog('通知ONの「購読中」作品がありません。');
-      onShowToast('新刊チェックを実行しました');
-      return;
-    }
-
-    setIsCheckingApi(true);
-    setApiCheckLog(
-      `購読中 ${readingSeries.length}作品の最新刊を確認しています...`
-    );
-    try {
-      let updatedCount = 0;
-      const updatedTitles: string[] = [];
-      for (const s of readingSeries.slice(0, 6)) {
-        const res = await searchSeriesByKeyword(s.title, rakutenAppId);
-        const normTarget = normalizeSeriesTitle(s.title);
-        const exactMatch = res.find(
-          (r) => normalizeSeriesTitle(r.title) === normTarget
-        );
-        if (exactMatch && exactMatch.total_published > s.total_published) {
-          onApplyDiscoveredVolumes(
-            s.id,
-            exactMatch.total_published,
-            exactMatch.volumes
-          );
-          updatedCount += 1;
-          updatedTitles.push(
-            `${s.title} (${exactMatch.total_published}巻)`
-          );
-        }
-      }
-
-      if (updatedCount > 0) {
-        const msg = `${updatedCount}作品の新刊を反映しました：${updatedTitles.join('、')}`;
-        setApiCheckLog(msg);
-        onShowToast(`${updatedCount}作品の新刊を追加しました！`);
-        if (browserPushEnabled && getPhoneNotificationStatus() === 'granted') {
-          await sendLocalPushNotification({
-            title: 'MofuShelf 新刊チェック',
-            body: msg,
-          });
-        }
-      } else {
-        setApiCheckLog(
-          `確認完了（対象 ${readingSeries.length}作品）：すべて最新です。`
-        );
-        onShowToast('新刊チェック完了：最新の状態です');
-      }
-    } catch {
-      setApiCheckLog('新刊の確認中に通信エラーが発生しました。');
-    } finally {
-      setIsCheckingApi(false);
     }
   };
 
@@ -215,6 +348,85 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
           <span>Amazon</span>
           <ExternalLink className="h-3 w-3 shrink-0" />
         </a>
+      </div>
+    );
+  };
+
+  const renderUpcomingCard = (book: Book, highlightInWindow: boolean) => {
+    const series = seriesMap.get(book.series_id);
+    const countdown = formatCountdownLabel(book.sales_date);
+
+    return (
+      <div
+        key={book.id}
+        className={`flex items-center gap-3 rounded-3xl bg-white p-3.5 shadow-mofu border ${
+          highlightInWindow
+            ? 'border-mofu-pink/45 ring-1 ring-mofu-pink/20'
+            : 'border-mofu-pink/15'
+        }`}
+      >
+        <img
+          src={book.cover_url}
+          alt={book.title}
+          onError={(e) => {
+            e.currentTarget.src = generatePastelCover(
+              series?.title || book.title,
+              book.volume_number,
+              series?.author,
+              series?.accent_color
+            );
+          }}
+          className="h-24 w-16 shrink-0 rounded-xl object-cover shadow-sm"
+        />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="rounded-full bg-mofu-yellow px-2.5 py-0.5 text-[11px] font-extrabold text-mofu-text">
+              {countdown}
+            </span>
+            {highlightInWindow && (
+              <span className="rounded-full bg-mofu-pink/15 px-2 py-0.5 text-[10px] font-extrabold text-mofu-pink-dark">
+                通知対象
+              </span>
+            )}
+            <span className="text-[11px] font-bold text-mofu-muted">
+              {book.sales_date}
+            </span>
+          </div>
+          <h3 className="text-sm font-extrabold text-mofu-text line-clamp-2">
+            {book.title}
+          </h3>
+          <p className="truncate text-[11px] text-mofu-muted">
+            {series?.author} ／ {series?.publisher}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={() => onMarkBookPurchased(book.id)}
+              className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-mofu-pink px-3 py-1.5 text-xs font-extrabold text-white active:scale-95 transition"
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>購入済みにする</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const res = downloadReleaseCalendarIcs([
+                  {
+                    title: book.title,
+                    releaseDate: book.sales_date,
+                    publisher: series?.publisher,
+                  },
+                ]);
+                onShowToast(res.message);
+              }}
+              className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-mofu-mint/35 px-2.5 py-1.5 text-[11px] font-extrabold text-mofu-text active:scale-95 transition"
+            >
+              <CalendarPlus className="h-3.5 w-3.5 text-mofu-mint-dark" />
+              <span>カレンダー追加</span>
+            </button>
+          </div>
+          {renderStoreLinks(book.title)}
+        </div>
       </div>
     );
   };
@@ -256,7 +468,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
 
       {subTab === 'upcoming' ? (
         <div className="space-y-2.5">
-          {/* コンパクトなアクションバー（通知タイミング＋最新チェック＋カレンダー登録） */}
+          {/* アクションバー（通知タイミング＋全作品最新チェック＋カレンダー登録＋手動予定追加） */}
           <div className="rounded-3xl bg-white p-3.5 shadow-mofu border border-mofu-pink/15 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <button
@@ -272,7 +484,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
               <button
                 type="button"
                 disabled={isCheckingApi}
-                onClick={() => void handleRunNewReleaseCheck()}
+                onClick={() => void executeReleaseCheck(readingSeriesList, false)}
                 className="min-h-[38px] shrink-0 inline-flex items-center gap-1 rounded-xl bg-mofu-pink px-3 py-1.5 text-[11px] font-extrabold text-white shadow-sm active:scale-95 transition disabled:opacity-60"
               >
                 {isCheckingApi ? (
@@ -284,8 +496,8 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
               </button>
             </div>
 
-            {upcomingReleases.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
+              {upcomingReleases.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -298,13 +510,30 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                     );
                     onShowToast(res.message);
                   }}
-                  className="min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-mofu-mint/30 px-3 py-1.5 text-[11px] font-extrabold text-mofu-text active:scale-95 transition"
+                  className="min-h-[36px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-mofu-mint/30 px-3 py-1.5 text-[11px] font-extrabold text-mofu-text active:scale-95 transition"
                 >
                   <CalendarPlus className="h-3.5 w-3.5 shrink-0 text-mofu-mint-dark" />
-                  <span>スマホのカレンダーへ一括登録</span>
+                  <span>カレンダーへ一括登録</span>
                 </button>
+              )}
 
-                {discordWebhookUrl.trim().length > 0 && (
+              {seriesList.length > 0 && onAddManualUpcomingRelease && (
+                <button
+                  type="button"
+                  onClick={() => setManualOpen((v) => !v)}
+                  className="min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl bg-mofu-sub px-3 py-1.5 text-[11px] font-extrabold text-mofu-text hover:bg-mofu-pink/15 active:scale-95 transition"
+                >
+                  {manualOpen ? (
+                    <X className="h-3.5 w-3.5" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5 text-mofu-pink-dark" />
+                  )}
+                  <span>{manualOpen ? '閉じる' : '発売予定を手動追加'}</span>
+                </button>
+              )}
+
+              {upcomingReleases.length > 0 &&
+                discordWebhookUrl.trim().length > 0 && (
                   <button
                     type="button"
                     onClick={async () => {
@@ -317,13 +546,76 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                       });
                       onShowToast(res.message);
                     }}
-                    className="min-h-[38px] shrink-0 inline-flex items-center justify-center gap-1 rounded-xl bg-[#5865F2] px-3 py-1.5 text-[11px] font-extrabold text-white active:scale-95 transition"
+                    className="min-h-[36px] shrink-0 inline-flex items-center justify-center gap-1 rounded-xl bg-[#5865F2] px-3 py-1.5 text-[11px] font-extrabold text-white active:scale-95 transition"
                   >
                     <Bell className="h-3.5 w-3.5" />
                     <span>Discord送信</span>
                   </button>
                 )}
-              </div>
+            </div>
+
+            {/* 発売予定の手動登録フォーム */}
+            {manualOpen && onAddManualUpcomingRelease && seriesList.length > 0 && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!manualSeriesId || !manualDate) return;
+                  onAddManualUpcomingRelease(manualSeriesId, manualVol, manualDate);
+                  setManualOpen(false);
+                }}
+                className="rounded-2xl bg-mofu-sub/80 p-3 space-y-2 border border-mofu-pink/15"
+              >
+                <p className="text-[11px] font-extrabold text-mofu-text">
+                  出版データベース未掲載の新刊を手動で登録
+                </p>
+                <select
+                  aria-label="対象作品"
+                  value={manualSeriesId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setManualSeriesId(id);
+                    const s = seriesMap.get(id);
+                    if (s) {
+                      const summary = getSeriesSummary(s, books);
+                      setManualVol(Math.max(1, summary.totalPublished + 1));
+                    }
+                  }}
+                  className="h-10 w-full min-w-0 rounded-xl border border-mofu-pink/20 bg-white px-2.5 text-xs font-bold text-mofu-text focus:border-mofu-pink focus:outline-none"
+                >
+                  {seriesList.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title}
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-12 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={300}
+                    aria-label="巻数"
+                    value={manualVol}
+                    onChange={(e) =>
+                      setManualVol(Math.max(1, Number(e.target.value) || 1))
+                    }
+                    className="col-span-4 h-10 w-full min-w-0 rounded-xl border border-mofu-pink/20 bg-white px-2.5 text-xs font-bold text-mofu-text focus:border-mofu-pink focus:outline-none"
+                  />
+                  <input
+                    type="date"
+                    aria-label="発売日"
+                    value={manualDate}
+                    min={today}
+                    onChange={(e) => setManualDate(e.target.value)}
+                    className="col-span-8 h-10 w-full min-w-0 rounded-xl border border-mofu-pink/20 bg-white px-2.5 text-xs font-bold text-mofu-text focus:border-mofu-pink focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="min-h-[40px] w-full rounded-xl bg-mofu-pink text-xs font-extrabold text-white active:scale-95 transition"
+                >
+                  この発売予定を追加する
+                </button>
+              </form>
             )}
 
             {apiCheckLog && (
@@ -334,97 +626,49 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
           </div>
 
           {upcomingReleases.length === 0 ? (
-            <div className="rounded-3xl bg-mofu-sub p-7 text-center space-y-1.5">
-              <Sparkles className="mx-auto h-8 w-8 text-mofu-mint-dark" />
-              <p className="text-sm font-extrabold text-mofu-text">
-                予定されている新刊はありません
-              </p>
-              <p className="text-xs text-mofu-muted">
-                「購読中」に設定した作品の発売予定がここに自動で並びます。
-              </p>
+            <div className="rounded-3xl bg-mofu-sub p-7 text-center space-y-2">
+              {isCheckingApi ? (
+                <>
+                  <Loader2 className="mx-auto h-8 w-8 animate-spin text-mofu-pink" />
+                  <p className="text-sm font-extrabold text-mofu-text">
+                    出版予定データベースから新刊を探しています...
+                  </p>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="mx-auto h-8 w-8 text-mofu-mint-dark" />
+                  <p className="text-sm font-extrabold text-mofu-text">
+                    予定されている新刊はありません
+                  </p>
+                  <p className="text-xs leading-relaxed text-mofu-muted">
+                    「購読中」作品の発売予定を出版データベース（NDL/JPRO）から自動チェックします。
+                    未掲載の作品は上の「発売予定を手動追加」からも登録できます。
+                  </p>
+                </>
+              )}
             </div>
           ) : (
-            upcomingReleases.map((book) => {
-              const series = seriesMap.get(book.series_id);
-              const countdown = formatCountdownLabel(book.sales_date);
-              const daysUntil = computeDaysUntil(book.sales_date);
-              const isWithinNotifyWindow =
-                daysUntil >= 0 && daysUntil <= releaseNotifyDaysAhead;
-
-              return (
-                <div
-                  key={book.id}
-                  className={`flex items-center gap-3 rounded-3xl bg-white p-3.5 shadow-mofu border ${
-                    isWithinNotifyWindow
-                      ? 'border-mofu-pink/40 ring-1 ring-mofu-pink/20'
-                      : 'border-mofu-pink/15'
-                  }`}
-                >
-                  <img
-                    src={book.cover_url}
-                    alt={book.title}
-                    onError={(e) => {
-                      e.currentTarget.src = generatePastelCover(
-                        series?.title || book.title,
-                        book.volume_number,
-                        series?.author,
-                        series?.accent_color
-                      );
-                    }}
-                    className="h-24 w-16 shrink-0 rounded-xl object-cover shadow-sm"
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="rounded-full bg-mofu-yellow px-2.5 py-0.5 text-[11px] font-extrabold text-mofu-text">
-                        {countdown}
-                      </span>
-                      {isWithinNotifyWindow && (
-                        <span className="rounded-full bg-mofu-pink/15 px-2 py-0.5 text-[10px] font-extrabold text-mofu-pink-dark">
-                          通知対象
-                        </span>
-                      )}
-                      <span className="text-[11px] font-bold text-mofu-muted">
-                        {book.sales_date}
-                      </span>
-                    </div>
-                    <h3 className="text-sm font-extrabold text-mofu-text line-clamp-2">
-                      {book.title}
-                    </h3>
-                    <p className="truncate text-[11px] text-mofu-muted">
-                      {series?.author} ／ {series?.publisher}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => onMarkBookPurchased(book.id)}
-                        className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-mofu-pink px-3 py-1.5 text-xs font-extrabold text-white active:scale-95 transition"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                        <span>購入済みにする</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const res = downloadReleaseCalendarIcs([
-                            {
-                              title: book.title,
-                              releaseDate: book.sales_date,
-                              publisher: series?.publisher,
-                            },
-                          ]);
-                          onShowToast(res.message);
-                        }}
-                        className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-mofu-mint/35 px-2.5 py-1.5 text-[11px] font-extrabold text-mofu-text active:scale-95 transition"
-                      >
-                        <CalendarPlus className="h-3.5 w-3.5 text-mofu-mint-dark" />
-                        <span>カレンダー追加</span>
-                      </button>
-                    </div>
-                    {renderStoreLinks(book.title)}
-                  </div>
+            <div className="space-y-3">
+              {withinWindowReleases.length > 0 && (
+                <div className="space-y-2">
+                  <p className="px-1 text-xs font-extrabold text-mofu-pink-dark">
+                    通知期間内（{notifyLabel}・{withinWindowReleases.length}件）
+                  </p>
+                  {withinWindowReleases.map((book) =>
+                    renderUpcomingCard(book, true)
+                  )}
                 </div>
-              );
-            })
+              )}
+
+              {laterReleases.length > 0 && (
+                <div className="space-y-2">
+                  <p className="px-1 text-xs font-extrabold text-mofu-muted">
+                    それ以降の発売予定（{laterReleases.length}件）
+                  </p>
+                  {laterReleases.map((book) => renderUpcomingCard(book, false))}
+                </div>
+              )}
+            </div>
           )}
         </div>
       ) : (
