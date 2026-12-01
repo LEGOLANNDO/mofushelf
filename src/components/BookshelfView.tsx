@@ -12,6 +12,7 @@ import {
   ChevronUp,
   Columns2,
   Columns3,
+  Heart,
   Layers,
   Minus,
   PauseCircle,
@@ -28,7 +29,7 @@ import { generatePastelCover } from '../utils/coverGenerator';
 import { getSeriesSummary } from '../utils/mangaHelpers';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
-type BookshelfFilter = 'all' | 'missing' | 'reading' | 'completed';
+type BookshelfFilter = 'all' | 'missing' | 'reading' | 'completed' | 'wishlist';
 type BookshelfSortBy =
   | 'default'
   | 'complete_rate'
@@ -78,6 +79,7 @@ interface BookshelfViewProps {
   ) => void;
   onAddNextVolume: (seriesId: string) => void;
   onUpdateSeriesStatus: (seriesId: string, status: SeriesStatus) => void;
+  onUpdateSeriesMemo?: (seriesId: string, memo: string) => void;
   onToggleSeriesNotify: (seriesId: string) => void;
   onToggleSeriesPin: (seriesId: string) => void;
   onUpdateBookMeta: (bookId: string, tags: BookTag[], memo: string) => void;
@@ -92,6 +94,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   onBulkOwnedUpTo,
   onAddNextVolume,
   onUpdateSeriesStatus,
+  onUpdateSeriesMemo,
   onToggleSeriesNotify,
   onToggleSeriesPin,
   onUpdateBookMeta,
@@ -127,28 +130,42 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
     [seriesList, books]
   );
 
+  const ownedShelfSummaries = useMemo(
+    () => summaries.filter((s) => s.series.status !== 'wishlist'),
+    [summaries]
+  );
+
+  const wishlistSummaries = useMemo(
+    () => summaries.filter((s) => s.series.status === 'wishlist'),
+    [summaries]
+  );
+
   const totalOwnedCount = useMemo(
     () => books.filter((b) => b.is_owned).length,
     [books]
   );
 
   const completedCollectionCount = useMemo(
-    () => summaries.filter((s) => s.isComplete).length,
-    [summaries]
+    () => ownedShelfSummaries.filter((s) => s.isComplete).length,
+    [ownedShelfSummaries]
   );
 
   const missingSeriesCount = useMemo(
-    () => summaries.filter((s) => s.missingVolumes.length > 0).length,
-    [summaries]
+    () => ownedShelfSummaries.filter((s) => s.missingVolumes.length > 0).length,
+    [ownedShelfSummaries]
   );
 
   const filteredSummaries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = summaries.filter((item) => {
+    const base = filter === 'wishlist' ? wishlistSummaries : ownedShelfSummaries;
+    const filtered = base.filter((item) => {
       if (q) {
         const hitTitle = item.series.title.toLowerCase().includes(q);
         const hitAuthor = item.series.author.toLowerCase().includes(q);
-        if (!hitTitle && !hitAuthor) return false;
+        const hitMemo = (item.series.wishlist_memo || '')
+          .toLowerCase()
+          .includes(q);
+        if (!hitTitle && !hitAuthor && !hitMemo) return false;
       }
       if (filter === 'missing') return item.missingVolumes.length > 0;
       if (filter === 'reading') return item.series.status === 'reading';
@@ -192,7 +209,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
       }
     });
     return sorted;
-  }, [summaries, searchQuery, filter, sortPrefs]);
+  }, [ownedShelfSummaries, wishlistSummaries, searchQuery, filter, sortPrefs]);
 
   const selectedSummary = useMemo(
     () => summaries.find((s) => s.series.id === selectedSeriesId) ?? null,
@@ -261,7 +278,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
               <p className="text-[11px] font-bold text-mofu-muted">わたしの本棚</p>
               <div className="mt-0.5 flex items-baseline gap-2 flex-wrap">
                 <span className="text-2xl font-extrabold tracking-tight text-mofu-text">
-                  {seriesList.length}
+                  {ownedShelfSummaries.length}
                   <span className="ml-0.5 text-xs font-bold text-mofu-muted">作品</span>
                 </span>
                 <span className="text-xs font-extrabold text-mofu-pink-dark">
@@ -271,6 +288,22 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   <span className="rounded-full bg-mofu-mint/40 px-2 py-0.5 text-[10px] font-extrabold text-mofu-text">
                     完揃 {completedCollectionCount}
                   </span>
+                )}
+                {wishlistSummaries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFilter(filter === 'wishlist' ? 'all' : 'wishlist')
+                    }
+                    className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-extrabold transition active:scale-95 ${
+                      filter === 'wishlist'
+                        ? 'bg-mofu-pink text-white shadow-sm'
+                        : 'bg-mofu-pink/15 text-mofu-pink-dark hover:bg-mofu-pink/25'
+                    }`}
+                  >
+                    <Heart className="h-2.5 w-2.5 fill-current" />
+                    <span>欲しい {wishlistSummaries.length}</span>
+                  </button>
                 )}
               </div>
             </div>
@@ -351,6 +384,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   { key: 'missing', label: `抜け巻 (${missingSeriesCount})` },
                   { key: 'reading', label: '購読中' },
                   { key: 'completed', label: '完結' },
+                  {
+                    key: 'wishlist',
+                    label: `♡ 欲しいもの (${wishlistSummaries.length})`,
+                  },
                 ] as { key: BookshelfFilter; label: string }[]
               ).map((tab) => {
                 const active = filter === tab.key;
@@ -467,22 +504,78 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             </button>
           </div>
         ) : filteredSummaries.length === 0 ? (
-          <div className="rounded-3xl bg-mofu-sub p-6 text-center space-y-2.5">
-            <BookOpen className="mx-auto h-8 w-8 text-mofu-pink" />
-            <p className="text-sm font-bold text-mofu-text">
-              該当する作品が見つかりません
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setFilter('all');
-              }}
-              className="min-h-[38px] rounded-full bg-white px-4 text-xs font-extrabold text-mofu-pink-dark shadow-sm active:scale-95 transition"
-            >
-              絞り込みをリセット
-            </button>
-          </div>
+          ownedShelfSummaries.length === 0 &&
+          wishlistSummaries.length > 0 &&
+          filter === 'all' &&
+          !searchQuery.trim() ? (
+            <div className="rounded-3xl bg-white p-6 text-center shadow-mofu border border-mofu-pink/15 space-y-3">
+              <BookOpen className="mx-auto h-8 w-8 text-mofu-pink" />
+              <div>
+                <p className="text-sm font-extrabold text-mofu-text">
+                  所持している作品はまだありません
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-mofu-muted">
+                  欲しいものリストに {wishlistSummaries.length}作品 ストック中です。
+                  1巻を購入すると自動でこちらの本棚に移ります。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFilter('wishlist')}
+                  className="min-h-[40px] inline-flex items-center gap-1 rounded-2xl bg-mofu-pink/15 px-4 text-xs font-extrabold text-mofu-pink-dark active:scale-95 transition"
+                >
+                  <Heart className="h-3.5 w-3.5 fill-current" />
+                  <span>欲しいもの ({wishlistSummaries.length}) を見る</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateToScan('bulk_search')}
+                  className="min-h-[40px] inline-flex items-center gap-1 rounded-2xl bg-mofu-pink px-4 text-xs font-extrabold text-white shadow-sm active:scale-95 transition"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>作品を登録する</span>
+                </button>
+              </div>
+            </div>
+          ) : filter === 'wishlist' &&
+            wishlistSummaries.length === 0 &&
+            !searchQuery.trim() ? (
+            <div className="rounded-3xl bg-mofu-sub p-6 text-center space-y-2.5">
+              <Heart className="mx-auto h-8 w-8 text-mofu-pink" />
+              <p className="text-sm font-extrabold text-mofu-text">
+                欲しいものリストはまだ空です
+              </p>
+              <p className="text-xs leading-relaxed text-mofu-muted">
+                まだ1巻も買っていない気になる作品を「登録」画面から欲しいものリストに入れられます。
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigateToScan('bulk_search')}
+                className="min-h-[40px] inline-flex items-center gap-1 rounded-2xl bg-mofu-pink px-4 text-xs font-extrabold text-white shadow-sm active:scale-95 transition"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>作品を探して追加する</span>
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-3xl bg-mofu-sub p-6 text-center space-y-2.5">
+              <BookOpen className="mx-auto h-8 w-8 text-mofu-pink" />
+              <p className="text-sm font-bold text-mofu-text">
+                該当する作品が見つかりません
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFilter('all');
+                }}
+                className="min-h-[38px] rounded-full bg-white px-4 text-xs font-extrabold text-mofu-pink-dark shadow-sm active:scale-95 transition"
+              >
+                絞り込みをリセット
+              </button>
+            </div>
+          )
         ) : (
           <div className={`grid ${gridClass}`}>
             {filteredSummaries.map((summary) => {
@@ -525,7 +618,12 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     />
 
                     {/* 左上ステータスバッジ */}
-                    {series.status === 'completed' ? (
+                    {series.status === 'wishlist' ? (
+                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-full bg-mofu-pink/95 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-sm">
+                        <Heart className="h-2.5 w-2.5 fill-current" />
+                        欲しい
+                      </span>
+                    ) : series.status === 'completed' ? (
                       <span className="absolute left-1.5 top-1.5 rounded-full bg-mofu-mint px-2 py-0.5 text-[10px] font-extrabold text-mofu-text shadow-sm">
                         完結
                       </span>
@@ -593,28 +691,46 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                       )}
                     </div>
 
-                    <div className="mt-2 space-y-1">
-                      <div className="flex items-center justify-between gap-1 text-[10px] font-bold">
-                        <span className="truncate text-mofu-text">
-                          所持 {ownedCount}/{totalPublished}巻
-                        </span>
-                        {isComplete && !compact && (
-                          <span className="shrink-0 text-mofu-mint-dark">コンプ!</span>
+                    {series.status === 'wishlist' ? (
+                      <div className="mt-2 space-y-1">
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-bold">
+                          <span className="truncate text-mofu-pink-dark">
+                            既刊 {totalPublished}巻
+                          </span>
+                          {!compact && (
+                            <span className="shrink-0 text-mofu-muted">未所持</span>
+                          )}
+                        </div>
+                        {series.wishlist_memo && !compact && (
+                          <p className="truncate rounded-lg bg-mofu-pink/10 px-1.5 py-0.5 text-[10px] font-bold text-mofu-text">
+                            {series.wishlist_memo}
+                          </p>
                         )}
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-mofu-sub">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${
-                            missingVolumes.length > 0
-                              ? 'bg-mofu-yellow-dark'
-                              : isComplete
-                                ? 'bg-mofu-mint'
-                                : 'bg-mofu-pink'
-                          }`}
-                          style={{ width: `${progressPercent}%` }}
-                        />
+                    ) : (
+                      <div className="mt-2 space-y-1">
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-bold">
+                          <span className="truncate text-mofu-text">
+                            所持 {ownedCount}/{totalPublished}巻
+                          </span>
+                          {isComplete && !compact && (
+                            <span className="shrink-0 text-mofu-mint-dark">コンプ!</span>
+                          )}
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-mofu-sub">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              missingVolumes.length > 0
+                                ? 'bg-mofu-yellow-dark'
+                                : isComplete
+                                  ? 'bg-mofu-mint'
+                                  : 'bg-mofu-pink'
+                            }`}
+                            style={{ width: `${progressPercent}%` }}
+                          />
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 </div>
               );
@@ -753,9 +869,11 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   >
                     <Plus className="h-4 w-4 shrink-0" />
                     <span className="truncate">
-                      {nextActionBook.kind === 'missing'
-                        ? `抜け巻 ${nextActionBook.book.volume_number}巻を所持にする`
-                        : `次の ${nextActionBook.book.volume_number}巻を所持にする`}
+                      {selectedSummary.series.status === 'wishlist'
+                        ? `${nextActionBook.book.volume_number}巻を所持にする（本棚へ移す）`
+                        : nextActionBook.kind === 'missing'
+                          ? `抜け巻 ${nextActionBook.book.volume_number}巻を所持にする`
+                          : `次の ${nextActionBook.book.volume_number}巻を所持にする`}
                     </span>
                   </button>
                 ) : (
@@ -935,13 +1053,36 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                 </div>
               )}
 
+              {/* 欲しいものメモ（欲しい状態の作品のみ） */}
+              {selectedSummary.series.status === 'wishlist' && onUpdateSeriesMemo && (
+                <div className="rounded-2xl border border-mofu-pink/25 bg-mofu-pink/5 p-3 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-mofu-pink-dark">
+                    <Heart className="h-3.5 w-3.5 fill-current shrink-0" />
+                    <span>欲しいものメモ（気になった理由など）</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={selectedSummary.series.wishlist_memo || ''}
+                    onChange={(e) =>
+                      onUpdateSeriesMemo(selectedSummary.series.id, e.target.value)
+                    }
+                    placeholder="気になった理由など（任意）"
+                    className="h-10 w-full min-w-0 rounded-xl border border-mofu-pink/25 bg-white px-3 text-xs font-bold text-mofu-text placeholder:text-mofu-muted/70 focus:border-mofu-pink focus:outline-none"
+                  />
+                  <p className="text-[10px] text-mofu-muted">
+                    いずれかの巻を所持にすると自動で「購読中」として本棚に移行します。
+                  </p>
+                </div>
+              )}
+
               {/* ステータス切り替え */}
-              <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-mofu-sub/70 p-1">
+              <div className="grid grid-cols-4 gap-1 rounded-2xl bg-mofu-sub/70 p-1">
                 {(
                   [
                     { value: 'reading', label: '購読中', icon: BookOpen },
-                    { value: 'completed', label: '完結済み', icon: CheckCircle2 },
-                    { value: 'dropped', label: 'ストップ', icon: PauseCircle },
+                    { value: 'completed', label: '完結', icon: CheckCircle2 },
+                    { value: 'dropped', label: '停止', icon: PauseCircle },
+                    { value: 'wishlist', label: '欲しい', icon: Heart },
                   ] as const
                 ).map((item) => {
                   const Icon = item.icon;
@@ -953,7 +1094,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                       onClick={() =>
                         onUpdateSeriesStatus(selectedSummary.series.id, item.value)
                       }
-                      className={`min-h-[38px] flex items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-extrabold transition ${
+                      className={`min-h-[38px] flex items-center justify-center gap-1 rounded-xl px-1.5 py-1.5 text-[11px] font-extrabold transition ${
                         active
                           ? 'bg-white text-mofu-pink-dark shadow-sm'
                           : 'text-mofu-muted hover:text-mofu-text'

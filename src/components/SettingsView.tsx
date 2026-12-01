@@ -71,6 +71,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     [books]
   );
 
+  const ownedSeriesCount = useMemo(
+    () => seriesList.filter((s) => s.status !== 'wishlist').length,
+    [seriesList]
+  );
+
+  const wishlistSeriesCount = useMemo(
+    () => seriesList.filter((s) => s.status === 'wishlist').length,
+    [seriesList]
+  );
+
   const notifyDays =
     typeof draft.releaseNotifyDaysAhead === 'number'
       ? Math.max(0, draft.releaseNotifyDaysAhead)
@@ -271,7 +281,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               バックアップ・データ引き継ぎ
             </h2>
             <p className="text-[11px] text-mofu-muted">
-              現在 {seriesList.length}作品・所持 {ownedCount}冊 がこの端末に保存中
+              現在 {ownedSeriesCount}作品
+              {wishlistSeriesCount > 0
+                ? `（＋欲しいもの ${wishlistSeriesCount}作品）`
+                : ''}
+              ・所持 {ownedCount}冊 がこの端末に保存中
             </p>
           </div>
         </div>

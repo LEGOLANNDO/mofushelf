@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Globe,
+  Heart,
   ImagePlus,
   KeyRound,
   Layers,
@@ -72,6 +73,10 @@ interface ScanAndAddViewProps {
     upToVolume: number,
     fromVolume?: number
   ) => void;
+  onAddToWishlist: (
+    catalog: CatalogSeries | FetchedCatalogSeries,
+    memo?: string
+  ) => void;
   onGoToBookshelf: () => void;
 }
 
@@ -93,6 +98,7 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
   onSaveGeminiApiKey,
   onRegisterBookByData,
   onBulkRegisterCatalog,
+  onAddToWishlist,
   onGoToBookshelf,
 }) => {
   const [activeTab, setActiveTab] = useState<ScanSubTab>(initialTab);
@@ -1228,11 +1234,13 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
               {filteredCatalog.map((cat) => {
                 const selected = selectedCatalog.id === cat.id;
-                const alreadyInShelf = seriesList.some(
+                const matchedExisting = seriesList.find(
                   (s) =>
                     s.id === cat.id ||
                     normalizeSeriesTitle(s.title) === normalizeSeriesTitle(cat.title)
                 );
+                const isWishlistExisting = matchedExisting?.status === 'wishlist';
+                const alreadyInShelf = Boolean(matchedExisting) && !isWishlistExisting;
                 const isCustom = cat.id.startsWith('custom-');
                 return (
                   <button
@@ -1262,6 +1270,16 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
                         }`}
                       >
                         登録済
+                      </span>
+                    ) : isWishlistExisting ? (
+                      <span
+                        className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
+                          selected
+                            ? 'bg-white text-mofu-pink-dark'
+                            : 'bg-mofu-pink/20 text-mofu-pink-dark'
+                        }`}
+                      >
+                        ♡欲しい
                       </span>
                     ) : isCustom ? (
                       <span
@@ -1419,6 +1437,39 @@ export const ScanAndAddView: React.FC<ScanAndAddViewProps> = ({
                   {fromVolume}巻〜{upToVolume}巻までまとめて所持登録！
                 </span>
               </button>
+
+              {(() => {
+                const existing = seriesList.find(
+                  (s) =>
+                    s.id === selectedCatalog.id ||
+                    normalizeSeriesTitle(s.title) ===
+                      normalizeSeriesTitle(selectedCatalog.title)
+                );
+                if (existing && existing.status !== 'wishlist') return null;
+                const alreadyWishlist = existing?.status === 'wishlist';
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onAddToWishlist(selectedCatalog)}
+                    className={`min-h-[42px] w-full flex items-center justify-center gap-1.5 rounded-2xl border px-4 py-2 text-xs font-extrabold active:scale-[0.98] transition ${
+                      alreadyWishlist
+                        ? 'border-mofu-pink/30 bg-mofu-pink/10 text-mofu-pink-dark'
+                        : 'border-mofu-pink/35 bg-white text-mofu-pink-dark hover:bg-mofu-pink/10'
+                    }`}
+                  >
+                    <Heart
+                      className={`h-4 w-4 shrink-0 ${
+                        alreadyWishlist ? 'fill-current' : ''
+                      }`}
+                    />
+                    <span>
+                      {alreadyWishlist
+                        ? '欲しいものリストに登録済み'
+                        : 'まだ0冊・欲しいものリストに入れる'}
+                    </span>
+                  </button>
+                );
+              })()}
             </div>
 
             {/* 表紙タップ対象切り替え */}

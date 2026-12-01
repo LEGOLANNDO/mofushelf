@@ -363,7 +363,7 @@ export function App() {
   const missingOrUpcomingCount = useMemo(() => {
     let count = 0;
     seriesList.forEach((s) => {
-      if (s.status === 'dropped') return;
+      if (s.status === 'dropped' || s.status === 'wishlist') return;
       const summary = getSeriesSummary(s, books);
       count += summary.missingVolumes.length + summary.upcomingBooks.length;
     });
@@ -371,13 +371,17 @@ export function App() {
   }, [seriesList, books]);
 
   const handleToggleBookOwned = (bookId: string) => {
-    let turnedOn = false;
-    let toggledTitle = '';
+    const targetBook = books.find((b) => b.id === bookId);
+    if (!targetBook) return;
+    const turnedOn = !targetBook.is_owned;
+    const toggledTitle = targetBook.title;
+    const parentSeries = seriesList.find((s) => s.id === targetBook.series_id);
+    const graduatedFromWishlist =
+      turnedOn && parentSeries?.status === 'wishlist';
+
     setBooks((prev) =>
       prev.map((b) => {
         if (b.id !== bookId) return b;
-        turnedOn = !b.is_owned;
-        toggledTitle = b.title;
         return {
           ...b,
           is_owned: !b.is_owned,
@@ -385,6 +389,22 @@ export function App() {
         };
       })
     );
+
+    if (graduatedFromWishlist && parentSeries) {
+      setSeriesList((prev) =>
+        prev.map((s) =>
+          s.id === parentSeries.id
+            ? { ...s, status: 'reading', notify_new_release: true }
+            : s
+        )
+      );
+      triggerConfetti();
+      showToast(
+        `『${toggledTitle}』を購入！欲しいものリストから本棚へ移しました！`
+      );
+      return;
+    }
+
     if (turnedOn) {
       triggerConfetti();
       showToast(`『${toggledTitle}』を所持済みにしました！`);
@@ -459,6 +479,8 @@ export function App() {
     const startVol = Math.max(1, Math.min(fromVolume, upToVolume));
     const endVol = Math.max(startVol, upToVolume);
     const targetSeries = seriesList.find((s) => s.id === seriesId);
+    const wasWishlist = targetSeries?.status === 'wishlist';
+
     setBooks((prev) =>
       prev.map((b) => {
         if (b.series_id !== seriesId) return b;
@@ -472,10 +494,44 @@ export function App() {
         return b;
       })
     );
+
+    if (wasWishlist) {
+      setSeriesList((prev) =>
+        prev.map((s) =>
+          s.id === seriesId
+            ? { ...s, status: 'reading', notify_new_release: true }
+            : s
+        )
+      );
+    }
+
     triggerConfetti();
     showToast(
-      `『${targetSeries?.title || 'シリーズ'}』${startVol}〜${endVol}巻を所持登録しました！`
+      wasWishlist
+        ? `『${targetSeries?.title || 'シリーズ'}』${startVol}〜${endVol}巻を登録し、本棚へ移しました！`
+        : `『${targetSeries?.title || 'シリーズ'}』${startVol}〜${endVol}巻を所持登録しました！`
     );
+  };
+
+  const handleUpdateSeriesMemo = (seriesId: string, memo: string) => {
+    setSeriesList((prev) =>
+      prev.map((s) =>
+        s.id === seriesId ? { ...s, wishlist_memo: memo } : s
+      )
+    );
+  };
+
+  const handleBuyWishlistFirstVolume = (seriesId: string) => {
+    const target = seriesList.find((s) => s.id === seriesId);
+    if (!target) return;
+    const firstBook = books.find(
+      (b) => b.series_id === seriesId && b.volume_number === 1
+    );
+    if (firstBook) {
+      handleToggleBookOwned(firstBook.id);
+    } else {
+      handleBulkOwnedUpTo(seriesId, 1, 1);
+    }
   };
 
   const handleUpdateSeriesStatus = (seriesId: string, status: SeriesStatus) => {
@@ -998,6 +1054,14 @@ export function App() {
             ? {
                 ...s,
                 title: cleanPayloadSeriesTitle,
+                status:
+                  s.status === 'wishlist' && payload.isOwned
+                    ? 'reading'
+                    : s.status,
+                notify_new_release:
+                  s.status === 'wishlist' && payload.isOwned
+                    ? true
+                    : s.notify_new_release,
                 total_published: Math.max(s.total_published, total),
                 cover_url:
                   payload.coverUrl && payload.volumeNumber >= s.total_published
@@ -1200,6 +1264,9 @@ export function App() {
           ? {
               ...s,
               title: cleanTitle,
+              status: s.status === 'wishlist' ? 'reading' : s.status,
+              notify_new_release:
+                s.status === 'wishlist' ? true : s.notify_new_release,
               media_type: s.media_type || detectedMedia,
               author:
                 s.author === '著者情報なし' || s.author === '著者不明'
@@ -1317,6 +1384,120 @@ export function App() {
     );
   };
 
+  const handleAddToWishlist = (
+    catalog: CatalogSeries | FetchedCatalogSeries,
+    memo = ''
+  ) => {
+    const detectedMedia: MangaMediaType =
+      catalog.media_type ||
+      detectMediaType({
+        rawTitle: catalog.title,
+        publisher: catalog.publisher,
+      });
+    const baseCleanTitle =
+      parseMangaTitleAndVolume(catalog.title).seriesTitle || catalog.title;
+    const cleanTitle = formatSeriesTitleWithMedia(baseCleanTitle, detectedMedia);
+    const matchedSeries = findMatchingExistingSeries(seriesList, {
+      id: catalog.id,
+      title: cleanTitle,
+      mediaType: detectedMedia,
+      publisher: catalog.publisher,
+    });
+
+    if (matchedSeries) {
+      if (matchedSeries.status === 'wishlist') {
+        showToast(`『${matchedSeries.title}』はすでに欲しいものリストに入っています`);
+      } else {
+        showToast(`『${matchedSeries.title}』はすでに本棚に登録されています`);
+      }
+      return;
+    }
+
+    const volumeMap = new Map(
+      ('volumes' in catalog && catalog.volumes ? catalog.volumes : []).map((vm) => [
+        vm.volumeNumber,
+        vm,
+      ])
+    );
+    const total = Math.max(catalog.total_published, 1);
+    const repCover =
+      volumeMap.get(1)?.coverUrl ||
+      volumeMap.get(total)?.coverUrl ||
+      generatePastelCover(cleanTitle, 1, catalog.author, catalog.accent_color);
+
+    const newSeries: Series = {
+      id: catalog.id,
+      title: cleanTitle,
+      author: catalog.author,
+      publisher: catalog.publisher,
+      cover_url: repCover,
+      notify_new_release: false,
+      status: 'wishlist',
+      total_published: total,
+      media_type: detectedMedia,
+      wishlist_memo: memo.trim(),
+      accent_color: catalog.accent_color,
+      created_at: new Date().toISOString(),
+    };
+    setSeriesList((prev) => [newSeries, ...prev]);
+
+    const seedNum = Math.abs(
+      catalog.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0)
+    );
+    const newBooks: Book[] = [];
+    for (let v = 1; v <= total; v += 1) {
+      const apiMeta = volumeMap.get(v);
+      newBooks.push({
+        id: `${catalog.id}-vol-${v}`,
+        series_id: catalog.id,
+        isbn: apiMeta?.isbn || buildIsbn(seedNum % 9000, v),
+        title: apiMeta?.title || `${cleanTitle} ${v}巻`,
+        volume_number: v,
+        cover_url:
+          apiMeta?.coverUrl ||
+          generatePastelCover(cleanTitle, v, catalog.author, catalog.accent_color),
+        sales_date: apiMeta?.salesDate || '2020-01-01',
+        is_owned: false,
+        is_special_edition: false,
+        tags: [],
+        memo: '',
+        registered_at: '',
+      });
+    }
+
+    const extraUpcoming =
+      'upcoming_volumes' in catalog && catalog.upcoming_volumes
+        ? catalog.upcoming_volumes
+        : [];
+    extraUpcoming.forEach((uv) => {
+      if (newBooks.some((b) => b.volume_number === uv.volumeNumber)) return;
+      newBooks.push({
+        id: `${catalog.id}-vol-${uv.volumeNumber}`,
+        series_id: catalog.id,
+        isbn: uv.isbn || buildIsbn(seedNum % 9000, uv.volumeNumber),
+        title: uv.title || `${cleanTitle} ${uv.volumeNumber}巻`,
+        volume_number: uv.volumeNumber,
+        cover_url:
+          uv.coverUrl ||
+          generatePastelCover(
+            cleanTitle,
+            uv.volumeNumber,
+            catalog.author,
+            catalog.accent_color
+          ),
+        sales_date: uv.salesDate,
+        is_owned: false,
+        is_special_edition: false,
+        tags: [],
+        memo: '',
+        registered_at: '',
+      });
+    });
+
+    setBooks((prev) => [...prev, ...newBooks]);
+    showToast(`『${cleanTitle}』を欲しいものリストに追加しました！`);
+  };
+
   const handleResetDemoData = () => {
     setSeriesList([]);
     setBooks([]);
@@ -1430,6 +1611,7 @@ export function App() {
               onBulkOwnedUpTo={handleBulkOwnedUpTo}
               onAddNextVolume={handleAddNextVolume}
               onUpdateSeriesStatus={handleUpdateSeriesStatus}
+              onUpdateSeriesMemo={handleUpdateSeriesMemo}
               onToggleSeriesNotify={handleToggleSeriesNotify}
               onToggleSeriesPin={handleToggleSeriesPin}
               onUpdateBookMeta={handleUpdateBookMeta}
@@ -1454,6 +1636,7 @@ export function App() {
               }}
               onRegisterBookByData={handleRegisterBookByData}
               onBulkRegisterCatalog={handleBulkRegisterCatalog}
+              onAddToWishlist={handleAddToWishlist}
               onGoToBookshelf={() => switchTab('bookshelf')}
             />
           )}
@@ -1470,6 +1653,10 @@ export function App() {
               onMarkBookPurchased={handleToggleBookOwned}
               onApplyDiscoveredVolumes={handleApplyDiscoveredVolumes}
               onAddManualUpcomingRelease={handleAddManualUpcomingRelease}
+              onBuyWishlistFirstVolume={handleBuyWishlistFirstVolume}
+              onUpdateSeriesMemo={handleUpdateSeriesMemo}
+              onRemoveWishlistSeries={handleDeleteSeries}
+              onNavigateToAddWishlist={() => switchTab('scan', 'bulk_search')}
               onShowToast={showToast}
             />
           )}

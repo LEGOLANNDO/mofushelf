@@ -7,12 +7,14 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Heart,
   Loader2,
   Plus,
   RefreshCw,
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -56,6 +58,10 @@ interface ShoppingAndNewViewProps {
     volumeNumber: number,
     releaseDate: string
   ) => void;
+  onBuyWishlistFirstVolume?: (seriesId: string) => void;
+  onUpdateSeriesMemo?: (seriesId: string, memo: string) => void;
+  onRemoveWishlistSeries?: (seriesId: string) => void;
+  onNavigateToAddWishlist?: () => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -70,9 +76,15 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
   onMarkBookPurchased,
   onApplyDiscoveredVolumes,
   onAddManualUpcomingRelease,
+  onBuyWishlistFirstVolume,
+  onUpdateSeriesMemo,
+  onRemoveWishlistSeries,
+  onNavigateToAddWishlist,
   onShowToast,
 }) => {
-  const [subTab, setSubTab] = useState<'upcoming' | 'shopping'>('upcoming');
+  const [subTab, setSubTab] = useState<'upcoming' | 'shopping' | 'wishlist'>(
+    'upcoming'
+  );
   const [isCheckingApi, setIsCheckingApi] = useState(false);
   const [apiCheckLog, setApiCheckLog] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
@@ -93,17 +105,39 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
     [seriesList]
   );
 
+  const nonWishlistSeriesList = useMemo(
+    () => seriesList.filter((s) => s.status !== 'wishlist'),
+    [seriesList]
+  );
+
+  const wishlistSeries = useMemo(
+    () =>
+      seriesList
+        .filter((s) => s.status === 'wishlist')
+        .map((s) => getSeriesSummary(s, books)),
+    [seriesList, books]
+  );
+
   // 手動予定追加フォームの初期選択同期
   useEffect(() => {
     if (!manualOpen) return;
     const defaultSeries =
-      seriesMap.get(manualSeriesId) || readingSeriesList[0] || seriesList[0];
+      seriesMap.get(manualSeriesId) ||
+      readingSeriesList[0] ||
+      nonWishlistSeriesList[0];
     if (defaultSeries && defaultSeries.id !== manualSeriesId) {
       setManualSeriesId(defaultSeries.id);
       const summary = getSeriesSummary(defaultSeries, books);
       setManualVol(Math.max(1, summary.totalPublished + 1));
     }
-  }, [manualOpen, manualSeriesId, readingSeriesList, seriesList, seriesMap, books]);
+  }, [
+    manualOpen,
+    manualSeriesId,
+    readingSeriesList,
+    nonWishlistSeriesList,
+    seriesMap,
+    books,
+  ]);
 
   // 購読中シリーズの発売予定新刊（本日以降すべて）
   const upcomingReleases = useMemo(() => {
@@ -139,7 +173,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
     const items: { book: Book; series: Series; isMissingGap: boolean }[] = [];
 
     seriesList.forEach((series) => {
-      if (series.status === 'dropped') return;
+      if (series.status === 'dropped' || series.status === 'wishlist') return;
       const summary = getSeriesSummary(series, books);
       const missingSet = new Set(summary.missingVolumes);
 
@@ -351,6 +385,23 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
     }
   };
 
+  const handleCopyWishlist = async () => {
+    if (wishlistSeries.length === 0) return;
+    const lines = ['【欲しい漫画リスト】'];
+    wishlistSeries.forEach(({ series, totalPublished }) => {
+      const memoPart = series.wishlist_memo?.trim()
+        ? `（${series.wishlist_memo.trim()}）`
+        : '';
+      lines.push(`・${series.title}（既刊${totalPublished}巻）${memoPart}`);
+    });
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      onShowToast('欲しいものリストをクリップボードにコピーしました！');
+    } catch {
+      onShowToast('コピーに失敗しました');
+    }
+  };
+
   const renderStoreLinks = (bookTitle: string) => {
     const encoded = encodeURIComponent(bookTitle);
     return (
@@ -464,30 +515,46 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
   return (
     <div className="space-y-3 max-w-2xl mx-auto">
       {/* サブタブ切り替え */}
-      <div className="grid grid-cols-2 gap-2 rounded-2xl bg-mofu-sub p-1.5">
+      <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-mofu-sub p-1.5">
         <button
           type="button"
           onClick={() => setSubTab('upcoming')}
-          className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-extrabold transition ${
+          className={`min-h-[44px] flex items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-xs font-extrabold transition ${
             subTab === 'upcoming'
               ? 'bg-white text-mofu-pink-dark shadow-sm'
               : 'text-mofu-muted'
           }`}
         >
-          <CalendarHeart className="h-4 w-4 shrink-0" />
-          <span className="truncate">もうすぐ新刊 ({upcomingReleases.length})</span>
+          <CalendarHeart className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">新刊 ({upcomingReleases.length})</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab('shopping')}
-          className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-extrabold transition ${
+          className={`min-h-[44px] flex items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-xs font-extrabold transition ${
             subTab === 'shopping'
               ? 'bg-white text-mofu-pink-dark shadow-sm'
               : 'text-mofu-muted'
           }`}
         >
-          <ShoppingBag className="h-4 w-4 shrink-0" />
-          <span className="truncate">買うリスト ({shoppingItems.length})</span>
+          <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">買う ({shoppingItems.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('wishlist')}
+          className={`min-h-[44px] flex items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-xs font-extrabold transition ${
+            subTab === 'wishlist'
+              ? 'bg-white text-mofu-pink-dark shadow-sm'
+              : 'text-mofu-muted'
+          }`}
+        >
+          <Heart
+            className={`h-3.5 w-3.5 shrink-0 ${
+              subTab === 'wishlist' ? 'fill-current' : ''
+            }`}
+          />
+          <span className="truncate">欲しい ({wishlistSeries.length})</span>
         </button>
       </div>
 
@@ -542,7 +609,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                 </button>
               )}
 
-              {seriesList.length > 0 && onAddManualUpcomingRelease && (
+              {nonWishlistSeriesList.length > 0 && onAddManualUpcomingRelease && (
                 <button
                   type="button"
                   onClick={() => setManualOpen((v) => !v)}
@@ -580,7 +647,9 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
             </div>
 
             {/* 発売予定の手動登録フォーム */}
-            {manualOpen && onAddManualUpcomingRelease && seriesList.length > 0 && (
+            {manualOpen &&
+              onAddManualUpcomingRelease &&
+              nonWishlistSeriesList.length > 0 && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -607,7 +676,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                   }}
                   className="h-10 w-full min-w-0 rounded-xl border border-mofu-pink/20 bg-white px-2.5 text-xs font-bold text-mofu-text focus:border-mofu-pink focus:outline-none"
                 >
-                  {seriesList.map((s) => (
+                  {nonWishlistSeriesList.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.title}
                     </option>
@@ -696,7 +765,7 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
             </div>
           )}
         </div>
-      ) : (
+      ) : subTab === 'shopping' ? (
         <div className="space-y-2.5">
           <div className="flex items-center justify-between gap-2 rounded-2xl bg-mofu-sub/80 px-3.5 py-2.5 text-xs text-mofu-muted">
             <span className="min-w-0 leading-snug">
@@ -775,6 +844,147 @@ export const ShoppingAndNewView: React.FC<ShoppingAndNewViewProps> = ({
                     <span>購入完了（本棚へ追加）</span>
                   </button>
                   {renderStoreLinks(book.title)}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {/* 欲しいものアクションバー */}
+          <div className="rounded-2xl bg-mofu-sub/80 px-3.5 py-2.5 space-y-2">
+            <p className="text-xs leading-snug text-mofu-muted">
+              まだ1巻も買っていない気になる作品をストックできます。1巻を買うと自動で本棚へ移ります。
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onNavigateToAddWishlist && (
+                <button
+                  type="button"
+                  onClick={onNavigateToAddWishlist}
+                  className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-mofu-pink px-3 py-1.5 text-[11px] font-extrabold text-white shadow-sm active:scale-95 transition"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>作品を探す</span>
+                </button>
+              )}
+              {wishlistSeries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyWishlist()}
+                  className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1.5 text-[11px] font-extrabold text-mofu-text shadow-sm active:scale-95 transition"
+                >
+                  <Copy className="h-3.5 w-3.5 text-mofu-pink-dark" />
+                  <span>リストをコピー</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {wishlistSeries.length === 0 ? (
+            <div className="rounded-3xl bg-mofu-sub p-7 text-center space-y-3">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-mofu-pink/15 text-mofu-pink-dark">
+                <Heart className="h-6 w-6" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-extrabold text-mofu-text">
+                  欲しいものリストはまだ空です
+                </p>
+                <p className="text-xs leading-relaxed text-mofu-muted">
+                  気になっている漫画や小説を「登録」から「♡ 欲しいものリストに入れる」で追加すると、本棚や買うリストを散らかさずにメモできます。
+                </p>
+              </div>
+              {onNavigateToAddWishlist && (
+                <button
+                  type="button"
+                  onClick={onNavigateToAddWishlist}
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-2xl bg-mofu-pink px-4 py-2 text-xs font-extrabold text-white shadow-sm active:scale-95 transition"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>作品を探して追加する</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            wishlistSeries.map(({ series, totalPublished }) => (
+              <div
+                key={series.id}
+                className="flex items-start gap-3 rounded-3xl bg-white p-3.5 shadow-mofu border border-mofu-pink/20"
+              >
+                <img
+                  src={series.cover_url}
+                  alt={series.title}
+                  onError={(e) => {
+                    e.currentTarget.src = generatePastelCover(
+                      series.title,
+                      1,
+                      series.author,
+                      series.accent_color
+                    );
+                  }}
+                  className="h-24 w-16 shrink-0 rounded-xl object-cover shadow-sm"
+                />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-mofu-pink/15 px-2 py-0.5 text-[10px] font-extrabold text-mofu-pink-dark">
+                        <Heart className="h-2.5 w-2.5 fill-current" />
+                        欲しい
+                      </span>
+                      <span className="rounded-full bg-mofu-sub px-2 py-0.5 text-[10px] font-extrabold text-mofu-text">
+                        既刊 {totalPublished}巻
+                      </span>
+                      {series.media_type === 'novel' && (
+                        <span className="rounded-full bg-mofu-lavender/90 px-2 py-0.5 text-[9px] font-extrabold text-white">
+                          小説
+                        </span>
+                      )}
+                    </div>
+                    {onRemoveWishlistSeries && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveWishlistSeries(series.id)}
+                        aria-label={`${series.title}を欲しいものリストから削除`}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-mofu-sub text-mofu-muted hover:bg-red-50 hover:text-red-500 active:scale-95 transition"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div>
+                    <h3 className="text-sm font-extrabold text-mofu-text line-clamp-2 leading-snug">
+                      {series.title}
+                    </h3>
+                    <p className="truncate text-[11px] text-mofu-muted">
+                      {series.author} ／ {series.publisher}
+                    </p>
+                  </div>
+
+                  {onUpdateSeriesMemo && (
+                    <input
+                      type="text"
+                      value={series.wishlist_memo || ''}
+                      onChange={(e) =>
+                        onUpdateSeriesMemo(series.id, e.target.value)
+                      }
+                      placeholder="メモを残す（任意）"
+                      aria-label={`${series.title}の欲しいものメモ`}
+                      className="h-10 w-full min-w-0 rounded-xl border border-mofu-pink/20 bg-mofu-sub/60 px-3 text-xs font-medium text-mofu-text placeholder:text-mofu-muted/70 focus:border-mofu-pink focus:bg-white focus:outline-none"
+                    />
+                  )}
+
+                  {onBuyWishlistFirstVolume && (
+                    <button
+                      type="button"
+                      onClick={() => onBuyWishlistFirstVolume(series.id)}
+                      className="min-h-[40px] w-full inline-flex items-center justify-center gap-1.5 rounded-2xl bg-mofu-pink px-3.5 py-2 text-xs font-extrabold text-white shadow-sm active:scale-[0.98] transition"
+                    >
+                      <Check className="h-4 w-4 shrink-0" />
+                      <span>1巻を購入（本棚へ）</span>
+                    </button>
+                  )}
+
+                  {renderStoreLinks(`${series.title} 1巻`)}
                 </div>
               </div>
             ))

@@ -1,4 +1,4 @@
-export type SeriesStatus = 'reading' | 'completed' | 'dropped';
+export type SeriesStatus = 'reading' | 'completed' | 'dropped' | 'wishlist';
 
 export type BookTag = '特装版' | '店舗特典あり' | '友達に貸出中' | 'サイン本';
 
@@ -22,6 +22,7 @@ export interface Series {
   total_published: number;
   media_type?: MangaMediaType;
   is_pinned?: boolean;
+  wishlist_memo?: string;
   accent_color?: string;
   created_at: string;
 }
